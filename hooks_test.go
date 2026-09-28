@@ -227,3 +227,30 @@ func TestInstanceGroupBeforeDelete_BlankScriptSkipsLookup(t *testing.T) {
 	}
 	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1"})
 }
+
+func TestRemoteScript_ReturnsAfterExitWhenBackgroundProcessHoldsOutput(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set("started\n", 0, 0)
+	srv.mu.Lock()
+	srv.holdOpen = 10 * time.Second
+	srv.mu.Unlock()
+	g := hookGroup(t, srv)
+
+	start := time.Now()
+	out, err := g.runRemoteScript(context.Background(), srv.host, "nohup agent &", nil)
+	require.NoError(t, err, "the script exited 0; a leftover process holding stdout must not fail it")
+	assert.Equal(t, "started\n", out)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestConfig_HooksRefusedOnWindows(t *testing.T) {
+	g := &InstanceGroup{Name: "n", StrURL: "https://vcd/api", Org: "o", Token: "t", VirtualDatacenter: "v", Network: "n",
+		IPAllocationMode: "DHCP", InstanceGroupName: "g", VAppNamePrefix: "p", Catalog: "c", Template: "t",
+		StorageProfile: "s", CPUCount: 1, CoresPerSocket: 1, MemoryMB: 512}
+	g.settings.OS = "windows"
+	require.NoError(t, g.validate())
+	g.BeforeReadyScript = "Write-Output hi"
+	require.ErrorContains(t, g.validate(), "not supported on Windows")
+	g.BeforeReadyScript, g.BeforeDeleteScript = "", "Write-Output hi"
+	require.ErrorContains(t, g.validate(), "not supported on Windows")
+}

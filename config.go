@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"gitlab.com/gitlab-org/fleeting/fleeting/provider"
@@ -91,6 +92,13 @@ func (g *InstanceGroup) validate() error {
 	// if g.DiskSizeGB == 0 {
 	// 	errs = append(errs, fmt.Errorf("missing required plugin config: disk_size_gb"))
 	// }
+
+	// PowerShell's `-Command -` runs stdin line by line and can report success
+	// for a failing script; refuse rather than offer VMs whose setup failed.
+	if strings.Contains(strings.ToLower(g.settings.OS), "windows") &&
+		(strings.TrimSpace(g.BeforeReadyScript) != "" || strings.TrimSpace(g.BeforeDeleteScript) != "") {
+		errs = append(errs, fmt.Errorf("before_ready_script and before_delete_script are not supported on Windows yet"))
+	}
 
 	if g.settings.UseStaticCredentials {
 		if g.settings.Password == "" && g.settings.Key == nil {

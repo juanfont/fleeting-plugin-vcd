@@ -30,6 +30,8 @@ type fakeOps struct {
 	pollVMBlocks bool
 	unread       []string
 	events       []string
+
+	beforeDeleteFn func(ctx context.Context)
 }
 
 func (f *fakeOps) getInstancesInInstanceGroup(ctx context.Context) ([]*govcd.VApp, []string, error) {
@@ -660,8 +662,12 @@ func TestStartup_TimeoutWaitsForFirstSuccessfulPoll(t *testing.T) {
 
 func (f *fakeOps) beforeDelete(ctx context.Context, inst Instance) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.events = append(f.events, "hook:"+inst.ID)
+	fn := f.beforeDeleteFn
+	f.mu.Unlock()
+	if fn != nil {
+		fn(ctx)
+	}
 }
 
 func (f *fakeOps) eventLog() []string {
@@ -720,4 +726,54 @@ func TestBeforeDelete_RunsAtShutdown(t *testing.T) {
 	defer cancel()
 	require.NoError(t, r.Shutdown(ctx))
 	assert.Equal(t, []string{"hook:https://vcd/vapp-1", "delete:https://vcd/vapp-1"}, ops.eventLog())
+}
+
+func TestBeforeDelete_SurvivesShutdownCancel(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var hookCtxErr error
+	ops := &fakeOps{}
+	r := newFakeReconciler(t, ops, ReconcilerConfig{})
+	ops.beforeDeleteFn = func(ctx context.Context) {
+		close(started)
+		<-release
+		hookCtxErr = ctx.Err()
+	}
+	trackRunning(r, 1)
+	r.store.MarkForDeletion("https://vcd/vapp-1")
+
+	done := make(chan struct{})
+	go func() { r.doDelete("intent-1", "https://vcd/vapp-1"); close(done) }()
+	<-started
+	r.cancel() // Shutdown ends in-flight creates, not the drain of a VM being deleted
+	close(release)
+	<-done
+	assert.NoError(t, hookCtxErr)
+}
+
+func TestShutdown_RunsBeforeDeleteHooksInParallel(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	ops := &fakeOps{}
+	ops.beforeDeleteFn = func(context.Context) {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		inFlight.Add(-1)
+	}
+	r := newShutdownReconciler(t, ops)
+	for i := 1; i <= 4; i++ {
+		trackRunning(r, i)
+	}
+	r.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	require.NoError(t, r.Shutdown(ctx))
+	assert.Greater(t, peak.Load(), int32(1), "hooks for different VMs run at the same time")
+	assert.Less(t, time.Since(start), 600*time.Millisecond)
+	assert.Len(t, ops.deleted, 4)
 }

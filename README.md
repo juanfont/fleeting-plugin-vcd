@@ -69,9 +69,9 @@ The plugin is configured via the GitLab Runner's `config.toml` file under `[runn
 | `max_concurrent_operations` | Maximum vCD operations (creates and deletes together, including restart cleanup) in flight. One slot is kept for creates when the value is 2 or more. Keep the sum across runners sharing a vCD organization below its simultaneous-operation limit | `4` |
 | `create_timeout` | Longest a single VM create may take (Go duration) before it is abandoned, its vApp cleaned up and the create retried | `"20m"` |
 | `startup_cleanup_timeout` | After a start, VMs left by the previous run are deleted before any new VM is created. This is the longest creates wait for that cleanup (Go duration) | `"30m"` |
-| `before_ready_script` | Script run on each new VM over SSH (`sh -s`, or PowerShell on Windows) before it is offered for jobs. If it fails, the VM is deleted and the create retried. `FLEETING_HOOK`, `FLEETING_INSTANCE_GROUP`, `FLEETING_VAPP_NAME`, `FLEETING_VM_NAME` and `FLEETING_IP` are set | disabled |
+| `before_ready_script` | Script run on each new VM over SSH (`sh -s`; not supported on Windows yet) before it is offered for jobs. If it fails, the VM is deleted and the create retried. `FLEETING_HOOK`, `FLEETING_INSTANCE_GROUP`, `FLEETING_VAPP_NAME`, `FLEETING_VM_NAME` and `FLEETING_IP` are set | disabled |
 | `before_ready_timeout` | Longest `before_ready_script` may run (Go duration) | `"5m"` |
-| `before_delete_script` | Script run on each VM over SSH before it is deleted, including VMs left from a previous run. Best effort: a failure is logged and the VM is deleted anyway | disabled |
+| `before_delete_script` | Script run on each VM over SSH (`sh -s`) before it is deleted, including VMs left from a previous run. Best effort: a failure is logged and the VM is deleted anyway. At shutdown, scripts for all VMs run in parallel before the deletes | disabled |
 | `before_delete_timeout` | Longest `before_delete_script` may run, including looking up the VM's address (Go duration) | `"2m"` |
 | `session_refresh_interval` | Renew the shared VCD session before API work after this interval; positive Go duration below 24h | `"20h"` |
 

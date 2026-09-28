@@ -27,6 +27,7 @@ type testSSHServer struct {
 	output   string
 	exitCode uint32
 	delay    time.Duration
+	holdOpen time.Duration // keep the channel open after exit-status, like a background process holding stdout
 }
 
 func newTestSSHServer(t *testing.T, password string) *testSSHServer {
@@ -102,11 +103,12 @@ func (s *testSSHServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 				s.mu.Lock()
 				s.commands = append(s.commands, payload.Command)
 				s.stdins = append(s.stdins, string(stdin))
-				out, code, delay := s.output, s.exitCode, s.delay
+				out, code, delay, hold := s.output, s.exitCode, s.delay, s.holdOpen
 				s.mu.Unlock()
 				time.Sleep(delay)
 				_, _ = ch.Write([]byte(out))
 				_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
+				time.Sleep(hold)
 				return
 			}
 		}()

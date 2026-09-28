@@ -606,7 +606,9 @@ func (r *vcdInstanceGroup) dispatchCreateCleanups() {
 func (r *vcdInstanceGroup) doDelete(intentID, href string) {
 	// Once per instance: a retried vCD delete must not run the hook again.
 	if inst, ok := r.store.GetByIntentID(intentID); ok && !inst.BeforeDeleteDone {
-		r.ops.beforeDelete(r.ctx, inst)
+		// Shutdown cancels r.ctx to end in-flight creates; a VM being deleted
+		// still gets its whole drain, bounded by before_delete_timeout.
+		r.ops.beforeDelete(context.WithoutCancel(r.ctx), inst)
 		r.store.UpdateInstance(intentID, func(i *Instance) { i.BeforeDeleteDone = true })
 	}
 	startTime := time.Now()
@@ -736,11 +738,8 @@ func (r *vcdInstanceGroup) Shutdown(ctx context.Context) error {
 			return ctx.Err() == nil
 		})
 		r.log.Info("cleaning up all instances")
-		instances := r.store.GetAll()
-		for _, inst := range instances {
-			if ctx.Err() != nil {
-				break
-			}
+		var instances []Instance
+		for _, inst := range r.store.GetAll() {
 			if inst.ID == "" || inst.Phase == PhaseDeleted {
 				continue
 			}
@@ -749,8 +748,12 @@ func (r *vcdInstanceGroup) Shutdown(ctx context.Context) error {
 					"name", inst.Name, "prefix", r.ig.VAppNamePrefix)
 				continue
 			}
-			if !inst.BeforeDeleteDone {
-				_ = withinContext(ctx, func() error { r.ops.beforeDelete(ctx, inst); return nil })
+			instances = append(instances, inst)
+		}
+		r.runShutdownHooks(ctx, instances)
+		for _, inst := range instances {
+			if ctx.Err() != nil {
+				break
 			}
 			r.log.Info("shutdown: deleting instance", "href", inst.ID, "name", inst.Name)
 			if err := withinContext(ctx, func() error { return r.ops.deleteInstance(inst.ID) }); err != nil {
@@ -764,6 +767,36 @@ func (r *vcdInstanceGroup) Shutdown(ctx context.Context) error {
 	})
 
 	return r.shutdownErr
+}
+
+// runShutdownHooks runs the before_delete hook of every instance that has not
+// had it, several at a time: one after another, a slow script times the number
+// of VMs could outlast the shutdown and leave VMs behind.
+func (r *vcdInstanceGroup) runShutdownHooks(ctx context.Context, instances []Instance) {
+	sem := make(chan struct{}, max(int(r.limiter.size), 1))
+	var wg sync.WaitGroup
+	for _, inst := range instances {
+		if inst.BeforeDeleteDone {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			r.ops.beforeDelete(ctx, inst)
+		}()
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // withinContext runs fn but stops waiting for it when ctx ends. The vCD SDK

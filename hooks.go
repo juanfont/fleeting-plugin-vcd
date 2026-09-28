@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sort"
 	"strconv"
@@ -91,19 +92,84 @@ func (g *InstanceGroup) runRemoteScript(ctx context.Context, ip, script string, 
 	_ = conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
 	defer client.Close()
-	session, err := client.NewSession()
-	if err != nil {
-		return "", ctxOr(ctx, err)
-	}
-	defer session.Close()
 
 	shell, preamble := g.scriptShell(env)
 	out := &tailBuffer{limit: hookOutputLimit}
-	session.Stdin = strings.NewReader(preamble + script + "\n")
-	session.Stdout = out
-	session.Stderr = out
-	err = session.Run(shell)
+	err = runSessionScript(client, shell, preamble+script+"\n", out)
 	return out.String(), ctxOr(ctx, err)
+}
+
+// exitOutputGrace is how long output is still collected after the script has
+// exited. A background process started by the script can keep stdout open
+// indefinitely; the script's own exit status is what counts.
+const exitOutputGrace = 2 * time.Second
+
+// runSessionScript runs command on a new session with stdin as its input. It
+// returns when the remote command's exit status arrives, instead of when the
+// channel closes as ssh.Session.Run does.
+func runSessionScript(client *ssh.Client, command, stdin string, out io.Writer) error {
+	ch, reqs, err := client.OpenChannel("session", nil)
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{command}))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("remote refused to run %q", command)
+	}
+	go func() {
+		_, _ = io.Copy(ch, strings.NewReader(stdin))
+		_ = ch.CloseWrite()
+	}()
+	copied := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(out, ch); copied <- struct{}{} }()
+	go func() { _, _ = io.Copy(out, ch.Stderr()); copied <- struct{}{} }()
+
+	for req := range reqs {
+		switch req.Type {
+		case "exit-status":
+			var st struct{ Status uint32 }
+			if err := ssh.Unmarshal(req.Payload, &st); err != nil {
+				return fmt.Errorf("bad exit status: %w", err)
+			}
+			waitOutput(copied, exitOutputGrace)
+			if st.Status != 0 {
+				return fmt.Errorf("script exited with status %d", st.Status)
+			}
+			return nil
+		case "exit-signal":
+			var sig struct {
+				Signal     string
+				CoreDumped bool
+				Error      string
+				Lang       string
+			}
+			_ = ssh.Unmarshal(req.Payload, &sig)
+			waitOutput(copied, exitOutputGrace)
+			return fmt.Errorf("script killed by signal %s", sig.Signal)
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+	return errors.New("session closed without an exit status")
+}
+
+// waitOutput waits for both output copies to finish, or for grace to pass.
+func waitOutput(copied <-chan struct{}, grace time.Duration) {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-copied:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 // ctxOr prefers the context's error, so callers can tell a timeout apart.
