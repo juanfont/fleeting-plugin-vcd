@@ -68,6 +68,12 @@ type InstanceGroup struct {
 	createTimeout           time.Duration
 	StartupCleanupTimeout   string `json:"startup_cleanup_timeout"`
 	startupCleanupTimeout   time.Duration
+	BeforeReadyScript       string `json:"before_ready_script"`
+	BeforeReadyTimeout      string `json:"before_ready_timeout"`
+	beforeReadyTimeout      time.Duration
+	BeforeDeleteScript      string `json:"before_delete_script"`
+	BeforeDeleteTimeout     string `json:"before_delete_timeout"`
+	beforeDeleteTimeout     time.Duration
 	SessionRefreshInterval  string `json:"session_refresh_interval"`
 
 	parsedURL *url.URL

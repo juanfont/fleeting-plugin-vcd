@@ -130,6 +130,14 @@ func (g *InstanceGroup) populate() error {
 		g.startupCleanupTimeout = d
 	}
 
+	var err error
+	if g.beforeReadyTimeout, err = parsePositiveDuration("before_ready_timeout", g.BeforeReadyTimeout, defaultBeforeReadyTimeout); err != nil {
+		return err
+	}
+	if g.beforeDeleteTimeout, err = parsePositiveDuration("before_delete_timeout", g.BeforeDeleteTimeout, defaultBeforeDeleteTimeout); err != nil {
+		return err
+	}
+
 	parsedURL, err := url.Parse(g.StrURL)
 	if err != nil {
 		return fmt.Errorf("invalid url: %s", err)

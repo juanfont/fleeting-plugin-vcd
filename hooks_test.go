@@ -145,3 +145,20 @@ func TestHook_NoCredentialsSkips(t *testing.T) {
 	assert.Empty(t, cmds)
 	assert.Equal(t, 1.0, counterValue(t, "fleeting_vcd_hook_runs_total", map[string]string{"instance_group": t.Name(), "hook": hookBeforeReady, "result": "skipped"}))
 }
+
+func TestConfig_HookTimeouts(t *testing.T) {
+	g := &InstanceGroup{}
+	require.NoError(t, g.populate())
+	assert.Equal(t, defaultBeforeReadyTimeout, g.beforeReadyTimeout)
+	assert.Equal(t, defaultBeforeDeleteTimeout, g.beforeDeleteTimeout)
+
+	g = &InstanceGroup{BeforeReadyTimeout: "90s", BeforeDeleteTimeout: "10s"}
+	require.NoError(t, g.populate())
+	assert.Equal(t, 90*time.Second, g.beforeReadyTimeout)
+	assert.Equal(t, 10*time.Second, g.beforeDeleteTimeout)
+
+	for _, bad := range []string{"0s", "-1s", "soon"} {
+		require.Error(t, (&InstanceGroup{BeforeReadyTimeout: bad}).populate(), bad)
+		require.Error(t, (&InstanceGroup{BeforeDeleteTimeout: bad}).populate(), bad)
+	}
+}

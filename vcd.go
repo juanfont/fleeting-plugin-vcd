@@ -483,6 +483,12 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		return nil, fmt.Errorf("VM powered on but not reachable via SSH: %w", err)
 	}
 
+	// Last step before taskscaler may hand the VM a job.
+	if err := g.runHook(ctx, hookBeforeReady, g.BeforeReadyScript, g.beforeReadyTimeout,
+		hookTarget{vAppName: vapp.VApp.Name, vmName: vm.VM.Name, ip: ipAddress}); err != nil {
+		return nil, err
+	}
+
 	g.log.Info("instance created successfully",
 		"vapp_name", vapp.VApp.Name,
 		"vapp_href", vapp.VApp.HREF,

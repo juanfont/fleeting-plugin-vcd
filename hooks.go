@@ -156,3 +156,20 @@ func (t *tailBuffer) String() string {
 	defer t.mu.Unlock()
 	return string(t.buf)
 }
+
+const (
+	defaultBeforeReadyTimeout  = 5 * time.Minute
+	defaultBeforeDeleteTimeout = 2 * time.Minute
+)
+
+// parsePositiveDuration parses an optional positive duration setting.
+func parsePositiveDuration(name, value string, def time.Duration) (time.Duration, error) {
+	if value == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", name)
+	}
+	return d, nil
+}
