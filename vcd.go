@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -69,44 +70,18 @@ type trustedPlatformModuleEdit struct {
 // will use (from ConnectorConfig), so if this succeeds, the runner will be able to
 // connect too.
 func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress string) error {
-	port := g.settings.ProtocolPort
-	if port == 0 {
-		port = 22
+	addr := net.JoinHostPort(ipAddress, strconv.Itoa(g.sshPort()))
+	config, err := g.sshClientConfig()
+	if err != nil {
+		return err
 	}
-	addr := fmt.Sprintf("%s:%d", ipAddress, port)
-
-	// Build SSH auth methods from ConnectorConfig (same creds the runner uses)
-	var authMethods []ssh.AuthMethod
-	if g.settings.Password != "" {
-		authMethods = append(authMethods, ssh.Password(g.settings.Password))
-	}
-	if g.settings.Key != nil {
-		signer, err := ssh.ParsePrivateKey(g.settings.Key)
-		if err != nil {
-			return fmt.Errorf("failed to parse SSH key for readiness check: %w", err)
-		}
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
-	}
-
-	if len(authMethods) == 0 {
+	if config == nil {
 		// No static credentials configured — skip the SSH check.
 		// The runner will handle authentication itself.
 		g.log.Warn("skipping SSH readiness check: no static credentials configured")
 		return nil
 	}
-
-	// Determine username (same logic as ConnectInfo)
-	username := "root"
-	if strings.Contains(strings.ToLower(g.settings.OS), "windows") {
-		username = "Administrator"
-	}
-
-	config := &ssh.ClientConfig{
-		User:            username,
-		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         sshHandshakeTimeout,
-	}
+	username := config.User
 
 	g.log.Info("waiting for SSH readiness", "addr", addr, "username", username)
 
@@ -136,6 +111,47 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 			return fmt.Errorf("SSH readiness check for %s: %w (last error: %v)", addr, waitErr, lastErr)
 		}
 	}
+}
+
+func (g *InstanceGroup) sshPort() int {
+	if g.settings.ProtocolPort != 0 {
+		return g.settings.ProtocolPort
+	}
+	return 22
+}
+
+func (g *InstanceGroup) isWindows() bool {
+	return strings.Contains(strings.ToLower(g.settings.OS), "windows")
+}
+
+// sshClientConfig builds the SSH config from the connector credentials the
+// runner uses. It returns nil, nil when no static credentials are configured.
+func (g *InstanceGroup) sshClientConfig() (*ssh.ClientConfig, error) {
+	var authMethods []ssh.AuthMethod
+	if g.settings.Password != "" {
+		authMethods = append(authMethods, ssh.Password(g.settings.Password))
+	}
+	if g.settings.Key != nil {
+		signer, err := ssh.ParsePrivateKey(g.settings.Key)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse SSH key: %w", err)
+		}
+		authMethods = append(authMethods, ssh.PublicKeys(signer))
+	}
+	if len(authMethods) == 0 {
+		return nil, nil
+	}
+	// Same user as ConnectInfo.
+	username := "root"
+	if g.isWindows() {
+		username = "Administrator"
+	}
+	return &ssh.ClientConfig{
+		User:            username,
+		Auth:            authMethods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         sshHandshakeTimeout,
+	}, nil
 }
 
 // createResult holds the result of a successful instance creation.

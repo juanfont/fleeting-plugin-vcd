@@ -139,4 +139,15 @@ var (
 		Name: "fleeting_vcd_leftover_vapps_queued_total",
 		Help: "Total number of vApps not owned by this process that were queued for deletion",
 	}, []string{instanceGroupLabel})
+
+	HookRunsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_hook_runs_total",
+		Help: "Lifecycle hook script runs by hook and result (ok, failed, skipped)",
+	}, []string{instanceGroupLabel, "hook", "result"})
+
+	HookDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "fleeting_vcd_hook_duration_seconds",
+		Help:    "Time taken by lifecycle hook scripts",
+		Buckets: []float64{0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600},
+	}, []string{instanceGroupLabel, "hook"})
 )

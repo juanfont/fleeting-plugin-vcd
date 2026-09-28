@@ -1,0 +1,147 @@
+package vcd
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func hookGroup(t *testing.T, srv *testSSHServer) *InstanceGroup {
+	t.Helper()
+	g := &InstanceGroup{log: testLogger(), InstanceGroupName: t.Name()}
+	g.settings.Password = "pw"
+	g.settings.ProtocolPort = srv.port
+	return g
+}
+
+// counterValue reads a counter from the default registry whose labels include all of want.
+func counterValue(t *testing.T, name string, want map[string]string) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+	metrics:
+		for _, m := range family.GetMetric() {
+			have := map[string]string{}
+			for _, l := range m.GetLabel() {
+				have[l.GetName()] = l.GetValue()
+			}
+			for k, v := range want {
+				if have[k] != v {
+					continue metrics
+				}
+			}
+			return m.GetCounter().GetValue()
+		}
+	}
+	return 0
+}
+
+func TestRemoteScript_RunsScriptOnStdinWithEnv(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set("hello\n", 0, 0)
+	g := hookGroup(t, srv)
+
+	out, err := g.runRemoteScript(context.Background(), srv.host, "echo hello", map[string]string{"FLEETING_HOOK": "before_ready"})
+	require.NoError(t, err)
+	assert.Equal(t, "hello\n", out)
+	cmds, stdins := srv.calls()
+	require.Len(t, cmds, 1)
+	assert.Equal(t, "sh -s", cmds[0])
+	assert.Equal(t, "export FLEETING_HOOK='before_ready'\necho hello\n", stdins[0])
+}
+
+func TestRemoteScript_QuotesEnvValues(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	_, err := g.runRemoteScript(context.Background(), srv.host, "true", map[string]string{"FLEETING_VAPP_NAME": "it's"})
+	require.NoError(t, err)
+	_, stdins := srv.calls()
+	assert.Contains(t, stdins[0], `export FLEETING_VAPP_NAME='it'\''s'`)
+}
+
+func TestRemoteScript_WindowsUsesPowerShell(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.settings.OS = "windows"
+	_, err := g.runRemoteScript(context.Background(), srv.host, "Write-Output hi", map[string]string{"FLEETING_VM_NAME": "o'neil"})
+	require.NoError(t, err)
+	cmds, stdins := srv.calls()
+	assert.Equal(t, "powershell -NoProfile -NonInteractive -Command -", cmds[0])
+	assert.Equal(t, "$env:FLEETING_VM_NAME = 'o''neil'\nWrite-Output hi\n", stdins[0])
+}
+
+func TestRemoteScript_NonZeroExitIsError(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set("docker not running\n", 3, 0)
+	g := hookGroup(t, srv)
+	out, err := g.runRemoteScript(context.Background(), srv.host, "exit 3", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 3")
+	assert.Equal(t, "docker not running\n", out)
+}
+
+func TestRemoteScript_KeepsTailOfLongOutput(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set(strings.Repeat("a", 10000)+"END", 0, 0)
+	g := hookGroup(t, srv)
+	out, err := g.runRemoteScript(context.Background(), srv.host, "true", nil)
+	require.NoError(t, err)
+	assert.Len(t, out, 4096)
+	assert.True(t, strings.HasSuffix(out, "END"))
+}
+
+func TestHook_TimesOut(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set("", 0, 5*time.Second)
+	g := hookGroup(t, srv)
+	start := time.Now()
+	err := g.runHook(context.Background(), hookBeforeDelete, "sleep 60", 100*time.Millisecond, hookTarget{vAppName: "v", ip: srv.host})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, 1.0, counterValue(t, "fleeting_vcd_hook_runs_total", map[string]string{"instance_group": t.Name(), "hook": hookBeforeDelete, "result": "failed"}))
+}
+
+func TestHook_BlankScriptDoesNothing(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	require.NoError(t, g.runHook(context.Background(), hookBeforeReady, "  \n", time.Minute, hookTarget{ip: srv.host}))
+	cmds, _ := srv.calls()
+	assert.Empty(t, cmds)
+}
+
+func TestHook_SetsFleetingEnv(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	require.NoError(t, g.runHook(context.Background(), hookBeforeReady, "true", time.Minute,
+		hookTarget{vAppName: "runner-1", vmName: "vm-1", ip: srv.host}))
+	_, stdins := srv.calls()
+	for _, want := range []string{
+		"export FLEETING_HOOK='before_ready'",
+		"export FLEETING_INSTANCE_GROUP='" + t.Name() + "'",
+		"export FLEETING_VAPP_NAME='runner-1'",
+		"export FLEETING_VM_NAME='vm-1'",
+		"export FLEETING_IP='" + srv.host + "'",
+	} {
+		assert.Contains(t, stdins[0], want)
+	}
+	assert.Equal(t, 1.0, counterValue(t, "fleeting_vcd_hook_runs_total", map[string]string{"instance_group": t.Name(), "hook": hookBeforeReady, "result": "ok"}))
+}
+
+func TestHook_NoCredentialsSkips(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.settings.Password = ""
+	require.NoError(t, g.runHook(context.Background(), hookBeforeReady, "true", time.Minute, hookTarget{ip: srv.host}))
+	cmds, _ := srv.calls()
+	assert.Empty(t, cmds)
+	assert.Equal(t, 1.0, counterValue(t, "fleeting_vcd_hook_runs_total", map[string]string{"instance_group": t.Name(), "hook": hookBeforeReady, "result": "skipped"}))
+}
