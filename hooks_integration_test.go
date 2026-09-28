@@ -69,3 +69,67 @@ func TestInstanceGroup_BeforeReadyFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, vApps, "the failed VM must be cleaned up")
 }
+
+// verifyScript succeeds only on the VM the marker script ran on, and only when
+// run as the before_delete hook: a hook "ok" therefore proves where and how it ran.
+const verifyScript = `set -e
+test "$FLEETING_HOOK" = before_delete
+grep -qx "before_ready $FLEETING_VAPP_NAME" /root/fleeting-before-ready`
+
+// TestInstanceGroup_BeforeDeleteHook verifies the before_delete script runs on
+// the right VM, with the FLEETING_* variables, when the VM is scaled down.
+func TestInstanceGroup_BeforeDeleteHook(t *testing.T) {
+	skipIfNoVCDEnv(t)
+
+	raw, ig := newTestInstanceGroup(t)
+	raw.BeforeReadyScript = markerScript
+	raw.BeforeDeleteScript = verifyScript
+	ctx, cancel := context.WithTimeout(context.Background(), igTestTimeout)
+	defer cancel()
+
+	ig.Increase(1)
+	running := waitForPhase(t, ctx, ig, PhaseRunning, 1)
+	ig.Decrease([]string{running[0].ID})
+	waitForNonDeletedCount(t, ctx, ig, 0)
+
+	assert.Equal(t, 1.0, hookRuns(t, raw, hookBeforeDelete, "ok"))
+	assert.Zero(t, hookRuns(t, raw, hookBeforeDelete, "failed"))
+}
+
+// TestInstanceGroup_BeforeDeleteOnLeftovers simulates a restart: a VM created
+// by one reconciler is found as a leftover by the next, which must look up its
+// address in vCD and run before_delete on it before deleting it.
+func TestInstanceGroup_BeforeDeleteOnLeftovers(t *testing.T) {
+	skipIfNoVCDEnv(t)
+
+	raw, first := newTestInstanceGroup(t)
+	raw.BeforeReadyScript = markerScript
+	raw.BeforeDeleteScript = verifyScript
+	ctx, cancel := context.WithTimeout(context.Background(), igTestTimeout)
+	defer cancel()
+
+	first.Increase(1)
+	waitForPhase(t, ctx, first, PhaseRunning, 1)
+
+	// Stop the first process's loop without deleting its VM, as a crash would.
+	firstRec := first.(*vcdInstanceGroup)
+	close(firstRec.stopCh)
+	<-firstRec.doneCh
+	firstRec.shutdownOnce.Do(func() {}) // its cleanup Shutdown must not delete the VM
+
+	store := newDesiredStateStore(raw.log, raw.InstanceGroupName)
+	raw.store = store
+	second := newVCDInstanceGroup(raw.log, store, raw, ReconcilerConfig{})
+	second.Start()
+	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+
+	for hookRuns(t, raw, hookBeforeDelete, "ok")+hookRuns(t, raw, hookBeforeDelete, "failed")+hookRuns(t, raw, hookBeforeDelete, "skipped") < 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("before_delete never ran on the leftover")
+		case <-time.After(5 * time.Second):
+		}
+	}
+	assert.Equal(t, 1.0, hookRuns(t, raw, hookBeforeDelete, "ok"), "the leftover's address was looked up and the script ran on it")
+	waitForNonDeletedCount(t, ctx, second, 0)
+}

@@ -29,6 +29,7 @@ type fakeOps struct {
 	listErr      error
 	pollVMBlocks bool
 	unread       []string
+	events       []string
 }
 
 func (f *fakeOps) getInstancesInInstanceGroup(ctx context.Context) ([]*govcd.VApp, []string, error) {
@@ -80,6 +81,7 @@ func (f *fakeOps) createInstance(ctx context.Context) (*createResult, error) {
 func (f *fakeOps) deleteInstance(href string) error {
 	f.mu.Lock()
 	f.deleted = append(f.deleted, href)
+	f.events = append(f.events, "delete:"+href)
 	f.mu.Unlock()
 	if f.delete != nil {
 		return f.delete(href)
@@ -654,4 +656,68 @@ func TestStartup_TimeoutWaitsForFirstSuccessfulPoll(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	assert.Zero(t, creates.Load(), "the first successful poll found leftovers; they are deleted before creating")
 	assert.True(t, r.startupHold)
+}
+
+func (f *fakeOps) beforeDelete(ctx context.Context, inst Instance) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "hook:"+inst.ID)
+}
+
+func (f *fakeOps) eventLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
+}
+
+func TestBeforeDelete_RunsOnceAcrossDeleteRetries(t *testing.T) {
+	calls := 0
+	ops := &fakeOps{delete: func(string) error {
+		calls++
+		if calls == 1 {
+			return errors.New("vCD busy")
+		}
+		return nil
+	}}
+	r := newFakeReconciler(t, ops, ReconcilerConfig{})
+	trackRunning(r, 1)
+	r.store.MarkForDeletion("https://vcd/vapp-1")
+
+	r.doDelete("intent-1", "https://vcd/vapp-1")
+	r.doDelete("intent-1", "https://vcd/vapp-1")
+	assert.Equal(t, []string{"hook:https://vcd/vapp-1", "delete:https://vcd/vapp-1", "delete:https://vcd/vapp-1"}, ops.eventLog())
+}
+
+func TestBeforeDelete_RunsForLeftovers(t *testing.T) {
+	ops := &fakeOps{}
+	ops.setVApps([]*govcd.VApp{testVApp(1, false)})
+	r := newFakeReconciler(t, ops, ReconcilerConfig{})
+	require.NoError(t, r.pollVCD())
+	r.dispatchDeletes()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, r.limiter.drain(ctx))
+	assert.Equal(t, []string{"hook:https://vcd/vapp-1", "delete:https://vcd/vapp-1"}, ops.eventLog())
+}
+
+func TestBeforeDelete_NotForFailedCreateCleanups(t *testing.T) {
+	ops := &fakeOps{}
+	r := newShutdownReconciler(t, ops)
+	r.ig.failedCreateCleanups.Store("runner-9", time.Now())
+	r.dispatchCreateCleanups()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, r.limiter.drain(ctx))
+	assert.Equal(t, []string{"delete:name:runner-9"}, ops.eventLog())
+}
+
+func TestBeforeDelete_RunsAtShutdown(t *testing.T) {
+	ops := &fakeOps{}
+	r := newShutdownReconciler(t, ops)
+	trackRunning(r, 1)
+	r.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	require.NoError(t, r.Shutdown(ctx))
+	assert.Equal(t, []string{"hook:https://vcd/vapp-1", "delete:https://vcd/vapp-1"}, ops.eventLog())
 }

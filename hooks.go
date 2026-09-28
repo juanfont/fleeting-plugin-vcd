@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vmware/go-vcloud-director/v3/types/v56"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -172,4 +173,59 @@ func parsePositiveDuration(name, value string, def time.Duration) (time.Duration
 		return 0, fmt.Errorf("%s must be a positive duration", name)
 	}
 	return d, nil
+}
+
+// beforeDelete runs before_delete_script on a VM about to be deleted. It is
+// best effort and bounded by before_delete_timeout: failures are logged and
+// never block the delete. Instances with no known IP (leftovers) have their
+// address looked up first; a VM that is not powered on is skipped.
+func (g *InstanceGroup) beforeDelete(ctx context.Context, inst Instance) {
+	if strings.TrimSpace(g.BeforeDeleteScript) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, g.beforeDeleteTimeout)
+	defer cancel()
+
+	t := hookTarget{vAppName: inst.Name, vmName: inst.VMName, ip: inst.IPAddress}
+	if t.ip == "" {
+		lookup := g.vmAddress
+		if lookup == nil {
+			lookup = g.lookupVMAddress
+		}
+		type address struct {
+			vmName, ip string
+			poweredOn  bool
+			err        error
+		}
+		// The vCD SDK takes no context; stop waiting when ctx ends.
+		res := make(chan address, 1)
+		go func() {
+			vmName, ip, poweredOn, err := lookup(inst.ID)
+			res <- address{vmName, ip, poweredOn, err}
+		}()
+		var a address
+		select {
+		case a = <-res:
+		case <-ctx.Done():
+			a.err = ctx.Err()
+		}
+		if a.err != nil || !a.poweredOn || a.ip == "" {
+			HookRunsTotal.WithLabelValues(g.InstanceGroupName, hookBeforeDelete, "skipped").Inc()
+			g.log.Info("skipping before_delete hook: VM not reachable", "vapp", inst.Name,
+				"powered_on", a.poweredOn, "ip", a.ip, "error", a.err)
+			return
+		}
+		t.vmName, t.ip = a.vmName, a.ip
+	}
+	_ = g.runHook(ctx, hookBeforeDelete, g.BeforeDeleteScript, g.beforeDeleteTimeout, t)
+}
+
+// lookupVMAddress reads the name, primary IP and power state of a vApp's VM.
+func (g *InstanceGroup) lookupVMAddress(href string) (vmName, ip string, poweredOn bool, err error) {
+	vm, err := g.getVMFromVAppHREF(href)
+	if err != nil {
+		return "", "", false, err
+	}
+	ip, _ = getPrimaryIPAddress(vm)
+	return vm.VM.Name, ip, types.VAppStatuses[vm.VM.Status] == "POWERED_ON", nil
 }

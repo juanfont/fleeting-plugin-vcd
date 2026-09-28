@@ -71,6 +71,10 @@ type Instance struct {
 	// example from before a restart). It is deleted through the normal queue and
 	// never reported to taskscaler.
 	Leftover bool
+
+	// BeforeDeleteDone records that the before_delete hook has run, so a
+	// retried vCD delete does not run it again.
+	BeforeDeleteDone bool
 }
 
 // VCDInstanceGroup manages a group of VCD instances with reconciliation.

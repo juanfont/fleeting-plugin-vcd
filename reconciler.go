@@ -89,6 +89,7 @@ type vcdOps interface {
 	createInstance(ctx context.Context) (*createResult, error)
 	deleteInstance(href string) error
 	cleanUpInstanceByName(name string) error
+	beforeDelete(ctx context.Context, inst Instance)
 	ownsVApp(name string) bool
 	createRecorded(name string)
 }
@@ -603,6 +604,11 @@ func (r *vcdInstanceGroup) dispatchCreateCleanups() {
 }
 
 func (r *vcdInstanceGroup) doDelete(intentID, href string) {
+	// Once per instance: a retried vCD delete must not run the hook again.
+	if inst, ok := r.store.GetByIntentID(intentID); ok && !inst.BeforeDeleteDone {
+		r.ops.beforeDelete(r.ctx, inst)
+		r.store.UpdateInstance(intentID, func(i *Instance) { i.BeforeDeleteDone = true })
+	}
 	startTime := time.Now()
 
 	err := r.ops.deleteInstance(href)
@@ -742,6 +748,9 @@ func (r *vcdInstanceGroup) Shutdown(ctx context.Context) error {
 				r.log.Warn("skipping cleanup of instance without matching prefix",
 					"name", inst.Name, "prefix", r.ig.VAppNamePrefix)
 				continue
+			}
+			if !inst.BeforeDeleteDone {
+				_ = withinContext(ctx, func() error { r.ops.beforeDelete(ctx, inst); return nil })
 			}
 			r.log.Info("shutdown: deleting instance", "href", inst.ID, "name", inst.Name)
 			if err := withinContext(ctx, func() error { return r.ops.deleteInstance(inst.ID) }); err != nil {

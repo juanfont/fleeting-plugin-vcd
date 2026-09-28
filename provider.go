@@ -43,6 +43,9 @@ type InstanceGroup struct {
 	// inflightCreates holds names of vApps whose create has started but whose
 	// HREF the reconciler has not stored yet (vApp name -> struct{}).
 	inflightCreates sync.Map
+	// vmAddress looks up a VM's name, IP and power state by vApp HREF. Nil
+	// means lookupVMAddress; tests replace it.
+	vmAddress func(href string) (vmName, ip string, poweredOn bool, err error)
 
 	// Cloud Director connection config
 	StrURL                  string `json:"url"`

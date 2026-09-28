@@ -162,3 +162,68 @@ func TestConfig_HookTimeouts(t *testing.T) {
 		require.Error(t, (&InstanceGroup{BeforeDeleteTimeout: bad}).populate(), bad)
 	}
 }
+
+func TestInstanceGroupBeforeDelete_UsesKnownIP(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.BeforeDeleteScript = "drain"
+	g.beforeDeleteTimeout = time.Minute
+	g.vmAddress = func(string) (string, string, bool, error) {
+		t.Fatal("address lookup not needed")
+		return "", "", false, nil
+	}
+
+	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1", Name: "runner-1", VMName: "vm-1", IPAddress: srv.host})
+	_, stdins := srv.calls()
+	require.Len(t, stdins, 1)
+	assert.Contains(t, stdins[0], "export FLEETING_HOOK='before_delete'")
+}
+
+func TestInstanceGroupBeforeDelete_LooksUpLeftoverAddress(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.BeforeDeleteScript = "drain"
+	g.beforeDeleteTimeout = time.Minute
+	g.vmAddress = func(href string) (string, string, bool, error) {
+		assert.Equal(t, "https://vcd/vapp-1", href)
+		return "vm-1", srv.host, true, nil
+	}
+	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1", Name: "runner-1", Leftover: true})
+	_, stdins := srv.calls()
+	require.Len(t, stdins, 1)
+	assert.Contains(t, stdins[0], "export FLEETING_VM_NAME='vm-1'")
+}
+
+func TestInstanceGroupBeforeDelete_SkipsWhenVMNotPoweredOn(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.BeforeDeleteScript = "drain"
+	g.beforeDeleteTimeout = time.Minute
+	g.vmAddress = func(string) (string, string, bool, error) { return "vm-1", "10.0.0.9", false, nil }
+
+	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1", Name: "runner-1", Leftover: true})
+	cmds, _ := srv.calls()
+	assert.Empty(t, cmds)
+	assert.Equal(t, 1.0, counterValue(t, "fleeting_vcd_hook_runs_total", map[string]string{"instance_group": t.Name(), "hook": hookBeforeDelete, "result": "skipped"}))
+}
+
+func TestInstanceGroupBeforeDelete_BoundsSlowAddressLookup(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	g := hookGroup(t, srv)
+	g.BeforeDeleteScript = "drain"
+	g.beforeDeleteTimeout = 50 * time.Millisecond
+	g.vmAddress = func(string) (string, string, bool, error) { time.Sleep(2 * time.Second); return "", "", true, nil }
+
+	start := time.Now()
+	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1", Leftover: true})
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestInstanceGroupBeforeDelete_BlankScriptSkipsLookup(t *testing.T) {
+	g := &InstanceGroup{log: testLogger(), InstanceGroupName: t.Name()}
+	g.vmAddress = func(string) (string, string, bool, error) {
+		t.Fatal("no lookup without a script")
+		return "", "", false, nil
+	}
+	g.beforeDelete(context.Background(), Instance{ID: "https://vcd/vapp-1"})
+}
