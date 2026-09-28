@@ -84,9 +84,46 @@ memory_mb = 4096
 disk_size_gb = 130
 
 # Debug HTTP server address (optional - leave empty to disable)
-# Provides web interface showing instance states at http://[address]/
+# Serves a live status page at http://[address]/, the same data as JSON at
+# /api/status, and Prometheus metrics at /metrics
 # Use "127.0.0.1:27060" for localhost only (recommended), or "0.0.0.0:27060" for all interfaces
 debug_server_addr = "127.0.0.1:27060"
+
+# --- vCD operation limits (optional, defaults shown) ---
+# Creates and deletes in flight together, including restart cleanup. One slot is
+# kept for creates. Keep the sum across runners sharing a vCD organization below
+# its simultaneous-operation limit.
+max_concurrent_operations = 4
+# Per-kind caps within max_concurrent_operations
+max_concurrent_creates = 3
+max_concurrent_deletes = 5
+
+# --- Timeouts (optional, defaults shown) ---
+# Longest a single VM create may take before it is abandoned, cleaned up and retried
+create_timeout = "20m"
+# After a restart, VMs left by the previous run are deleted before new ones are
+# created. This is the longest creates wait for that cleanup.
+startup_cleanup_timeout = "30m"
+
+# --- Lifecycle hooks (optional, Linux VMs only) ---
+# Scripts run on the VM over SSH (sh -s) with the connector credentials below.
+# Set in the environment: FLEETING_HOOK, FLEETING_INSTANCE_GROUP,
+# FLEETING_VAPP_NAME, FLEETING_VM_NAME, FLEETING_IP.
+# Script output is written to the runner log.
+#
+# Runs on each new VM before it is offered for jobs. If it fails, the VM is
+# deleted and the create retried. Start background processes with their output
+# redirected (cmd >/dev/null 2>&1 </dev/null &).
+# before_ready_script = """
+# set -e
+# systemctl is-active docker
+# """
+# before_ready_timeout = "5m"
+#
+# Runs on each VM before it is deleted, including VMs left by a previous run.
+# Best effort: if it fails or times out, the VM is deleted anyway.
+# before_delete_script = "/usr/local/bin/drain-caches"
+# before_delete_timeout = "2m"
 
 [runners.autoscaler.connector_config]
 use_static_credentials = true
