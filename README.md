@@ -14,8 +14,12 @@ Fleeting is an abstraction layer for cloud providers' instance groups, allowing 
 - Support for both Linux and Windows VMs
 - SSH key and password-based authentication
 - Customizable VM resources (CPU, memory, disk size)
+- A shared limit on vCD operations, with automatic back-off when the organization's simultaneous-operation limit is hit
+- Clean restarts: VMs left by a previous run are deleted before new ones are created
+- A deadline on every VM create, so a stuck create never holds a slot forever
+- Lifecycle hooks: scripts run on each VM before it takes jobs and before it is deleted (Linux)
 - Automatic garbage collection of stuck/failed instances
-- Debug HTTP server for monitoring instance states
+- Debug HTTP server with a live status page, a JSON endpoint and Prometheus metrics
 
 ## Requirements
 
@@ -33,6 +37,11 @@ Download the latest release from [GitHub Releases](https://github.com/juanfont/f
 - The OS template must have VMware Tools (or open-vm-tools for Linux) installed
 - If using the Docker Autoscaler executor, the Docker daemon must be installed and running on the VM
 - For Windows machines, the OpenSSH service must be enabled (WinRM is not supported)
+- The plugin owns every vApp whose name starts with `vapp_name_prefix` and carries its `instance_group_name` metadata: on startup it deletes those it did not create. Never share an `instance_group_name` between runners
+
+### Known limitation: Windows readiness
+
+A Windows VM can answer SSH before vCD guest customization (hostname, Administrator password) has finished, and customization may reboot it afterwards. The plugin currently reports a Windows VM as ready on its first successful SSH login, so a job can land on a VM that later reboots. This is being investigated; Linux VMs are not affected.
 
 ## Configuration
 
@@ -115,9 +124,29 @@ username = "root"
 password = "your-password"
 ```
 
+## How It Behaves
+
+### Operation limit and throttling
+
+Every create and delete (including restart cleanup) takes a slot from `max_concurrent_operations` for its whole run; one slot is kept for creates. When vCD answers "the maximum number of simultaneous operations for organization" has been reached, the plugin pauses all new work for the group with an exponential backoff (15s, doubling to 5m, with jitter), replays the rejected call once the pause ends, and resets the backoff after the next operation completes. Throttling never trips the create circuit breaker.
+
+### Restarts
+
+On startup the plugin lists the group's vApps. Any it did not create in this run are leftovers from a previous run: they are deleted first, and no new VM is created until they are gone (or `startup_cleanup_timeout` passes). This frees storage and operation slots before the pool is rebuilt. Progress is logged every minute (`startup cleanup in progress ... leftovers_remaining=...`) and exposed as `fleeting_vcd_startup_hold` and `fleeting_vcd_startup_leftovers_remaining`.
+
+### Lifecycle hooks
+
+`before_ready_script` runs on each new VM over SSH after it is reachable and before it is offered for jobs; if it fails or times out, the VM is deleted and the create retried. `before_delete_script` runs before a VM is deleted, including leftovers from a previous run; it is best effort, bounded by `before_delete_timeout`, runs at most once per VM, and never blocks the delete. Scripts are fed to `sh -s` with `FLEETING_*` variables set. See [`config.example.toml`](config.example.toml) for one-line and multi-line examples, and note that `sh` reports only the last command's status, so start multi-line scripts with `set -e`. Hooks are refused on Windows for now.
+
+Results are exposed as `fleeting_vcd_hook_runs_total{hook,result}` and `fleeting_vcd_hook_duration_seconds`.
+
 ## Debug Server
 
-When `debug_server_addr` is configured, the plugin exposes an HTTP server showing the current state of all instances. Access it at `http://[address]/` to see a table with instance states, creation times, and lifecycle events.
+When `debug_server_addr` is configured, the plugin serves:
+
+- `/` — a live status page: instance counts by phase, startup cleanup progress, operations in flight, throttle pause, circuit breaker, reconcile loop health, and a filterable instance table. It refreshes in place (2s/5s/15s or paused) and pauses while the tab is hidden.
+- `/api/status` — the same data as JSON, for scripts and monitoring.
+- `/metrics` — Prometheus metrics. `fleeting_vcd_last_reconcile_timestamp_seconds` is worth alerting on: it stops advancing if the reconcile loop stalls.
 
 ## Building from Source
 
@@ -129,9 +158,19 @@ goreleaser build --single-target --snapshot --clean
 make build
 ```
 
+## Running Tests
+
+Unit tests need no vCD access:
+
+```bash
+go test -count=1 -race -skip 'TestBasicCloudDirector|TestProvisioning' .
+```
+
+(`make test` runs everything, including the integration tests below, and fails without the `VCD_*` variables.)
+
 ## Running Integration Tests
 
-Integration tests require environment variables (not used by the plugin itself, only for tests):
+Integration tests create and delete real VMs. They require environment variables (not used by the plugin itself, only for tests):
 
 ```bash
 export VCD_URL="https://vcd.example.com/api"
@@ -149,8 +188,10 @@ export VCD_CORES_PER_SOCKET="2"
 export VCD_MEMORY_MB="4096"
 export VCD_DISK_SIZE_GB="50"
 
-make test
+go test -count=1 -run 'TestInstanceGroup_' -timeout 180m -v .
 ```
+
+The full `TestInstanceGroup_` suite takes about two hours. Each test uses its own random instance group, so it never touches VMs of real runners. Run a single test with `-run 'TestInstanceGroup_CreateSingle$'`.
 
 To exercise session renewal during real create/delete task polling with the same
 test environment, run:
