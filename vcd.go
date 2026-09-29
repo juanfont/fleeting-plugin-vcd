@@ -474,6 +474,11 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		return nil, fmt.Errorf("vm %s is not powered on: status=%s err=%v", vm.VM.Name, vmStatus, err)
 	}
 
+	// Windows customization may reboot the VM after SSH first answers.
+	if err := g.waitForWindowsStability(ctx, ipAddress); err != nil {
+		return nil, err
+	}
+
 	// Verify the VM is actually reachable via SSH before declaring success.
 	// This catches VMs that boot but have broken networking, sshd not starting, etc.
 	if err := g.waitForSSHReadiness(ctx, ipAddress); err != nil {
