@@ -106,23 +106,88 @@ create_timeout = "20m"
 startup_cleanup_timeout = "30m"
 
 # --- Lifecycle hooks (optional, Linux VMs only) ---
-# Scripts run on the VM over SSH (sh -s) with the connector credentials below.
-# Set in the environment: FLEETING_HOOK, FLEETING_INSTANCE_GROUP,
-# FLEETING_VAPP_NAME, FLEETING_VM_NAME, FLEETING_IP.
-# Script output is written to the runner log.
+# Scripts run on the VM over SSH with the connector credentials below. The
+# script is fed to `sh -s` on the VM (dash on Debian/Ubuntu: no bash-isms), so
+# anything sh accepts works: one command, several joined with && or ;, or a
+# whole multi-line script.
 #
-# Runs on each new VM before it is offered for jobs. If it fails, the VM is
-# deleted and the create retried. Start background processes with their output
-# redirected (cmd >/dev/null 2>&1 </dev/null &).
+# Set in the environment: FLEETING_HOOK (before_ready / before_delete),
+# FLEETING_INSTANCE_GROUP, FLEETING_VAPP_NAME, FLEETING_VM_NAME, FLEETING_IP.
+# Script output is written to the runner log, so do not echo secrets.
+#
+# Things to know:
+# - sh reports only the LAST command's exit status. Start multi-line scripts
+#   with `set -e` (or join commands with &&) so an earlier failure counts.
+# - The script arrives on stdin: give commands that read stdin (ssh,
+#   docker exec -i, ...) `</dev/null` so they do not swallow the rest of it.
+# - Start background processes fully detached, or the hook waits for them:
+#   `cmd >/dev/null 2>&1 </dev/null &`
+#
+# TOML string forms, pick what reads best:
+#   "..."      one line; escape \ and " inside
+#   '...'      one line, taken literally (no escapes)
+#   """..."""  multi-line; escape \ and " inside
+#   '''...'''  multi-line, taken literally: easiest for scripts with \ or quotes
+#
+# ---- before_ready_script -----------------------------------------------------
+# Runs on each new VM before it is offered for jobs. If it fails or times out,
+# the VM is deleted and the create is retried with backoff.
+# Set at most one of the examples below.
+#
+# A single command:
+# before_ready_script = "systemctl is-active --quiet docker"
+#
+# Several commands on one line:
+# before_ready_script = "systemctl is-active --quiet docker && docker info >/dev/null"
+#
+# Wait for cloud-init (exit 2 means "done with recoverable errors"):
+# before_ready_script = "cloud-init status --wait || test $? -eq 2"
+#
+# Run a script that is already in the VM template:
+# before_ready_script = "/usr/local/bin/runner-ready"
+#
+# Start a background agent (fully detached, see above):
+# before_ready_script = "nohup /opt/agent/run >/dev/null 2>&1 </dev/null &"
+#
+# A multi-line script:
 # before_ready_script = """
-# set -e
-# systemctl is-active docker
+# set -eu
+# echo "preparing $FLEETING_VAPP_NAME ($FLEETING_IP)"
+# systemctl is-active --quiet docker
+# mkdir -p /cache
+# mount -t nfs cache.example.internal:/ci-cache /cache
+# docker pull registry.example.internal/ci/base:latest >/dev/null
 # """
+#
+# A multi-line script with backslashes and quotes, taken literally:
+# before_ready_script = '''
+# set -eu
+# sed -i 's/^#\?\(NO_PROXY=\).*/\1"localhost,127.0.0.1,.example.internal"/' /etc/environment
+# grep -q '^NO_PROXY=' /etc/environment || echo 'NO_PROXY="localhost,127.0.0.1,.example.internal"' >> /etc/environment
+# '''
+#
 # before_ready_timeout = "5m"
 #
-# Runs on each VM before it is deleted, including VMs left by a previous run.
-# Best effort: if it fails or times out, the VM is deleted anyway.
+# ---- before_delete_script ----------------------------------------------------
+# Runs on each VM before it is deleted (scale-down, max_use_count, idle
+# timeout, shutdown, and VMs left by a previous run). It only ever runs on idle
+# VMs. Best effort: if it fails or times out, the VM is deleted anyway. It runs
+# once per VM and is skipped if the VM is powered off or unreachable.
+# Set at most one of the examples below.
+#
+# A single command:
 # before_delete_script = "/usr/local/bin/drain-caches"
+#
+# Several commands on one line:
+# before_delete_script = "docker ps -q | xargs -r docker stop -t 20; sync"
+#
+# A multi-line script that keeps going when a step fails:
+# before_delete_script = """
+# docker ps -q | xargs -r docker stop -t 20
+# tar czf - /var/log/ci | curl -fsS --max-time 60 -T - "https://logs.example.internal/$FLEETING_VAPP_NAME.tgz" || true
+# gitlab-runner unregister --all-runners </dev/null || true
+# """
+#
 # before_delete_timeout = "2m"
 
 [runners.autoscaler.connector_config]
