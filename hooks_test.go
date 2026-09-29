@@ -1,7 +1,13 @@
 package vcd
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"golang.org/x/crypto/ssh"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,15 +74,42 @@ func TestRemoteScript_QuotesEnvValues(t *testing.T) {
 	assert.Contains(t, stdins[0], `export FLEETING_VAPP_NAME='it'\''s'`)
 }
 
-func TestRemoteScript_WindowsUsesPowerShell(t *testing.T) {
+func TestRemoteScript_WindowsSendsBootstrapAndPayload(t *testing.T) {
 	srv := newTestSSHServer(t, "pw")
 	g := hookGroup(t, srv)
 	g.settings.OS = "windows"
-	_, err := g.runRemoteScript(context.Background(), srv.host, "Write-Output hi", map[string]string{"FLEETING_VM_NAME": "o'neil"})
+	script := "Write-Output hi\nif ($true) {\n  exit 3\n}"
+	_, err := g.runRemoteScript(context.Background(), srv.host, script, map[string]string{"FLEETING_VM_NAME": "o'neil \"x\""})
 	require.NoError(t, err)
 	cmds, stdins := srv.calls()
-	assert.Equal(t, "powershell -NoProfile -NonInteractive -Command -", cmds[0])
-	assert.Equal(t, "$env:FLEETING_VM_NAME = 'o''neil'\nWrite-Output hi\n", stdins[0])
+	require.Len(t, cmds, 1)
+	assert.Equal(t, windowsHookBootstrap, cmds[0], "the bootstrap is the command; the default shell is PowerShell")
+
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(stdins[0]))
+	require.NoError(t, err, "stdin is one base64 line")
+	var payload struct {
+		Env    map[string]string `json:"env"`
+		Script string            `json:"script"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	assert.Equal(t, script, payload.Script)
+	assert.Equal(t, map[string]string{"FLEETING_VM_NAME": "o'neil \"x\""}, payload.Env)
+}
+
+func TestRemoteScript_SafeWithUnsynchronizedWriter(t *testing.T) {
+	srv := newTestSSHServer(t, "pw")
+	srv.set("line one\nline two\n", 0, 0)
+	g := hookGroup(t, srv)
+	cfg, err := g.sshClientConfig()
+	require.NoError(t, err)
+	for i := 0; i < 20; i++ {
+		client, err := ssh.Dial("tcp", net.JoinHostPort(srv.host, strconv.Itoa(srv.port)), cfg)
+		require.NoError(t, err)
+		var out bytes.Buffer // stdout and stderr are copied concurrently
+		require.NoError(t, runSessionScript(client, "true", "", &out))
+		client.Close()
+		require.Equal(t, "line one\nline two\n", out.String(), "run %d", i)
+	}
 }
 
 func TestRemoteScript_NonZeroExitIsError(t *testing.T) {
@@ -243,14 +276,12 @@ func TestRemoteScript_ReturnsAfterExitWhenBackgroundProcessHoldsOutput(t *testin
 	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
-func TestConfig_HooksRefusedOnWindows(t *testing.T) {
+func TestConfig_HooksAllowedOnWindows(t *testing.T) {
 	g := &InstanceGroup{Name: "n", StrURL: "https://vcd/api", Org: "o", Token: "t", VirtualDatacenter: "v", Network: "n",
 		IPAllocationMode: "DHCP", InstanceGroupName: "g", VAppNamePrefix: "p", Catalog: "c", Template: "t",
 		StorageProfile: "s", CPUCount: 1, CoresPerSocket: 1, MemoryMB: 512}
 	g.settings.OS = "windows"
-	require.NoError(t, g.validate())
 	g.BeforeReadyScript = "Write-Output hi"
-	require.ErrorContains(t, g.validate(), "not supported on Windows")
-	g.BeforeReadyScript, g.BeforeDeleteScript = "", "Write-Output hi"
-	require.ErrorContains(t, g.validate(), "not supported on Windows")
+	g.BeforeDeleteScript = "Write-Output bye"
+	require.NoError(t, g.validate())
 }

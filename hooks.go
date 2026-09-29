@@ -2,6 +2,8 @@ package vcd
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -93,9 +95,12 @@ func (g *InstanceGroup) runRemoteScript(ctx context.Context, ip, script string, 
 	client := ssh.NewClient(sc, chans, reqs)
 	defer client.Close()
 
-	shell, preamble := g.scriptShell(env)
+	command, stdin, err := g.scriptInvocation(script, env)
+	if err != nil {
+		return "", err
+	}
 	out := &tailBuffer{limit: hookOutputLimit}
-	err = runSessionScript(client, shell, preamble+script+"\n", out)
+	err = runSessionScript(client, command, stdin, out)
 	return out.String(), ctxOr(ctx, err)
 }
 
@@ -108,6 +113,9 @@ const exitOutputGrace = 2 * time.Second
 // returns when the remote command's exit status arrives, instead of when the
 // channel closes as ssh.Session.Run does.
 func runSessionScript(client *ssh.Client, command, stdin string, out io.Writer) error {
+	// stdout and stderr are copied concurrently; a writer like bytes.Buffer
+	// (whose ReadFrom io.Copy would use) loses output without this lock.
+	out = &lockedWriter{w: out}
 	ch, reqs, err := client.OpenChannel("session", nil)
 	if err != nil {
 		return err
@@ -180,26 +188,65 @@ func ctxOr(ctx context.Context, err error) error {
 	return err
 }
 
-// scriptShell returns the command that reads a script on stdin and a preamble
-// setting env, in the syntax of the VM's shell.
-func (g *InstanceGroup) scriptShell(env map[string]string) (shell, preamble string) {
+// scriptInvocation returns the exec command and stdin that run script with env
+// set on the VM.
+//
+// Linux: the script goes to `sh -s` on stdin after an export preamble.
+//
+// Windows: `powershell -Command -` runs stdin line by line and can exit 0
+// after a failing line, so the command is windowsHookBootstrap itself (the
+// OpenSSH default shell must be PowerShell) and stdin carries the env and the
+// script as one base64 JSON line.
+func (g *InstanceGroup) scriptInvocation(script string, env map[string]string) (command, stdin string, err error) {
+	if g.isWindows() {
+		payload, err := json.Marshal(struct {
+			Env    map[string]string `json:"env"`
+			Script string            `json:"script"`
+		}{env, script})
+		if err != nil {
+			return "", "", err
+		}
+		return windowsHookBootstrap, base64.StdEncoding.EncodeToString(payload) + "\n", nil
+	}
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	if g.isWindows() {
-		for _, k := range keys {
-			fmt.Fprintf(&b, "$env:%s = '%s'\n", k, strings.ReplaceAll(env[k], "'", "''"))
-		}
-		return "powershell -NoProfile -NonInteractive -Command -", b.String()
-	}
 	for _, k := range keys {
 		fmt.Fprintf(&b, "export %s='%s'\n", k, strings.ReplaceAll(env[k], "'", `'\''`))
 	}
-	return "sh -s", b.String()
+	return "sh -s", b.String() + script + "\n", nil
 }
+
+// windowsHookBootstrap runs in the VM's default PowerShell (5.1+). It reads
+// {env, script} from stdin, sets env, and runs the script one top-level
+// statement at a time in a single scope: a parse error exits 2 before anything
+// runs, a failing cmdlet exits 1 (ErrorActionPreference Stop), a native
+// command's non-zero exit code is returned as is, and an explicit `exit N`
+// keeps N. Output is written and flushed per statement so nothing is lost
+// when the script exits.
+const windowsHookBootstrap = `$ProgressPreference = 'SilentlyContinue'
+$fleetingOut = [Console]::Out
+function fleetingEmit($fleetingO) { foreach ($fleetingL in @($fleetingO | Out-String -Stream -Width 4096)) { $fleetingOut.WriteLine($fleetingL.TrimEnd()) }; $fleetingOut.Flush() }
+$fleetingIn = ([Console]::In.ReadToEnd()).Trim()
+$fleetingP = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($fleetingIn)))
+foreach ($fleetingKV in $fleetingP.env.PSObject.Properties) { [Environment]::SetEnvironmentVariable($fleetingKV.Name, [string]$fleetingKV.Value, 'Process') }
+$fleetingErrs = $null
+$fleetingAst = [System.Management.Automation.Language.Parser]::ParseInput([string]$fleetingP.script, [ref]$null, [ref]$fleetingErrs)
+if ($fleetingErrs.Count -gt 0) { [Console]::Error.WriteLine('parse error: ' + ($fleetingErrs | Out-String)); [Console]::Error.Flush(); exit 2 }
+$ErrorActionPreference = 'Stop'
+try {
+  foreach ($fleetingStmt in $fleetingAst.EndBlock.Statements) {
+    $global:LASTEXITCODE = 0
+    $fleetingR = . ([scriptblock]::Create($fleetingStmt.Extent.Text))
+    if ($null -ne $fleetingR) { fleetingEmit $fleetingR }
+    if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("command failed with exit code $LASTEXITCODE"); [Console]::Error.Flush(); exit $LASTEXITCODE }
+  }
+} catch { [Console]::Error.WriteLine(($_ | Out-String)); [Console]::Error.Flush(); exit 1 }
+$fleetingOut.Flush()
+exit 0`
 
 // tailBuffer keeps the last limit bytes written to it.
 type tailBuffer struct {
@@ -294,4 +341,16 @@ func (g *InstanceGroup) lookupVMAddress(href string) (vmName, ip string, powered
 	}
 	ip, _ = getPrimaryIPAddress(vm)
 	return vm.VM.Name, ip, types.VAppStatuses[vm.VM.Status] == "POWERED_ON", nil
+}
+
+// lockedWriter serializes writes and hides any ReadFrom of the wrapped writer.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
