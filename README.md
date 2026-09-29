@@ -36,12 +36,12 @@ Download the latest release from [GitHub Releases](https://github.com/juanfont/f
 - The vApp template must have a single VM
 - The OS template must have VMware Tools (or open-vm-tools for Linux) installed
 - If using the Docker Autoscaler executor, the Docker daemon must be installed and running on the VM
-- For Windows machines, the OpenSSH service must be enabled (WinRM is not supported)
+- For Windows machines, the OpenSSH service must be enabled with PowerShell as its default shell (WinRM is not supported)
 - The plugin owns every vApp whose name starts with `vapp_name_prefix` and carries its `instance_group_name` metadata: on startup it deletes those it did not create. Never share an `instance_group_name` between runners
 
-### Known limitation: Windows readiness
+### Windows readiness
 
-A Windows VM can answer SSH before vCD guest customization (hostname, Administrator password) has finished, and customization may reboot it afterwards. The plugin currently reports a Windows VM as ready on its first successful SSH login, so a job can land on a VM that later reboots. This is being investigated; Linux VMs are not affected.
+Windows guest customization can reboot a VM after SSH first answers. A Windows VM is therefore only reported ready once its SSH port has answered 15 checks in a row, 20 seconds apart (the count restarts on any drop, giving up after 50 checks), and a login with the configured password works. Expect a Windows VM to take about 10 minutes from create to ready, occasionally up to about 17; consider `create_timeout = "30m"` for Windows runners.
 
 ## Configuration
 
@@ -78,9 +78,9 @@ The plugin is configured via the GitLab Runner's `config.toml` file under `[runn
 | `max_concurrent_operations` | Maximum vCD operations (creates and deletes together, including restart cleanup) in flight. One slot is kept for creates when the value is 2 or more. Keep the sum across runners sharing a vCD organization below its simultaneous-operation limit | `4` |
 | `create_timeout` | Longest a single VM create may take (Go duration) before it is abandoned, its vApp cleaned up and the create retried | `"20m"` |
 | `startup_cleanup_timeout` | After a start, VMs left by the previous run are deleted before any new VM is created. This is the longest creates wait for that cleanup (Go duration) | `"30m"` |
-| `before_ready_script` | Script run on each new VM over SSH (`sh -s`; not supported on Windows yet) before it is offered for jobs. If it fails, the VM is deleted and the create retried. `FLEETING_HOOK`, `FLEETING_INSTANCE_GROUP`, `FLEETING_VAPP_NAME`, `FLEETING_VM_NAME` and `FLEETING_IP` are set | disabled |
+| `before_ready_script` | Script run on each new VM over SSH (`sh -s` on Linux, PowerShell on Windows) before it is offered for jobs. If it fails, the VM is deleted and the create retried. `FLEETING_HOOK`, `FLEETING_INSTANCE_GROUP`, `FLEETING_VAPP_NAME`, `FLEETING_VM_NAME` and `FLEETING_IP` are set | disabled |
 | `before_ready_timeout` | Longest `before_ready_script` may run (Go duration) | `"5m"` |
-| `before_delete_script` | Script run on each VM over SSH (`sh -s`) before it is deleted, including VMs left from a previous run. Best effort: a failure is logged and the VM is deleted anyway. At shutdown, scripts for all VMs run in parallel before the deletes | disabled |
+| `before_delete_script` | Script run on each VM over SSH (`sh -s` on Linux, PowerShell on Windows) before it is deleted, including VMs left from a previous run. Best effort: a failure is logged and the VM is deleted anyway. At shutdown, scripts for all VMs run in parallel before the deletes | disabled |
 | `before_delete_timeout` | Longest `before_delete_script` may run, including looking up the VM's address (Go duration) | `"2m"` |
 | `session_refresh_interval` | Renew the shared VCD session before API work after this interval; positive Go duration below 24h | `"20h"` |
 
@@ -136,7 +136,9 @@ On startup the plugin lists the group's vApps. Any it did not create in this run
 
 ### Lifecycle hooks
 
-`before_ready_script` runs on each new VM over SSH after it is reachable and before it is offered for jobs; if it fails or times out, the VM is deleted and the create retried. `before_delete_script` runs before a VM is deleted, including leftovers from a previous run; it is best effort, bounded by `before_delete_timeout`, runs at most once per VM, and never blocks the delete. Scripts are fed to `sh -s` with `FLEETING_*` variables set. See [`config.example.toml`](config.example.toml) for one-line and multi-line examples, and note that `sh` reports only the last command's status, so start multi-line scripts with `set -e`. Hooks are refused on Windows for now.
+`before_ready_script` runs on each new VM over SSH after it is reachable and before it is offered for jobs; if it fails or times out, the VM is deleted and the create retried. `before_delete_script` runs before a VM is deleted, including leftovers from a previous run; it is best effort, bounded by `before_delete_timeout`, runs at most once per VM, and never blocks the delete. On Linux, scripts are fed to `sh -s` with `FLEETING_*` variables set. See [`config.example.toml`](config.example.toml) for one-line and multi-line examples, and note that `sh` reports only the last command's status, so start multi-line scripts with `set -e`.
+
+On Windows, scripts are PowerShell (5.1 or later). The plugin sends a small bootstrap as the SSH command and the script on stdin, then runs the script one statement at a time and stops at the first failure: a failing cmdlet exits 1, a native command's non-zero exit code is returned as is, a parse error exits 2 before anything runs, and `exit N` keeps N. The `FLEETING_*` values are available as `$env:FLEETING_...`. Check `$LASTEXITCODE` yourself if a native command's non-zero exit is expected and harmless.
 
 Results are exposed as `fleeting_vcd_hook_runs_total{hook,result}` and `fleeting_vcd_hook_duration_seconds`.
 
@@ -191,7 +193,13 @@ export VCD_DISK_SIZE_GB="50"
 go test -count=1 -run 'TestInstanceGroup_' -timeout 180m -v .
 ```
 
-The full `TestInstanceGroup_` suite takes about two hours. Each test uses its own random instance group, so it never touches VMs of real runners. Run a single test with `-run 'TestInstanceGroup_CreateSingle$'`.
+The Linux `TestInstanceGroup_` suite takes about two hours. Windows tests run separately against a Windows template (about an hour):
+
+```bash
+VCD_WINDOWS_TEMPLATE="Windows-11" go test -count=1 -run 'TestWindowsInstanceGroup_' -timeout 240m -v .
+```
+
+Each test uses its own random instance group, so it never touches VMs of real runners. Run a single test with `-run 'TestInstanceGroup_CreateSingle$'`.
 
 To exercise session renewal during real create/delete task polling with the same
 test environment, run:

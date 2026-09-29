@@ -105,7 +105,11 @@ create_timeout = "20m"
 # created. This is the longest creates wait for that cleanup.
 startup_cleanup_timeout = "30m"
 
-# --- Lifecycle hooks (optional, Linux VMs only) ---
+# --- Lifecycle hooks (optional) ---
+# Linux examples below. On Windows the same keys take PowerShell scripts
+# (run statement by statement, stopping at the first failure), e.g.
+#   before_ready_script = "if ((Get-Service docker).Status -ne 'Running') { exit 1 }"
+#
 # Scripts run on the VM over SSH with the connector credentials below. The
 # script is fed to `sh -s` on the VM (dash on Debian/Ubuntu: no bash-isms), so
 # anything sh accepts works: one command, several joined with && or ;, or a
