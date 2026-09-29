@@ -21,6 +21,13 @@ const (
 
 func newTestInstanceGroup(t *testing.T) (*InstanceGroup, VCDInstanceGroup) {
 	t.Helper()
+	return newTestInstanceGroupWith(t)
+}
+
+// newTestInstanceGroupWith is newTestInstanceGroup with adjustments applied
+// before validation and before the reconciler starts.
+func newTestInstanceGroupWith(t *testing.T, adjust ...func(*InstanceGroup)) (*InstanceGroup, VCDInstanceGroup) {
+	t.Helper()
 
 	instanceGroupName, err := generateVMName("test-ig")
 	require.NoError(t, err)
@@ -55,6 +62,10 @@ func newTestInstanceGroup(t *testing.T) (*InstanceGroup, VCDInstanceGroup) {
 		},
 	}
 
+	for _, f := range adjust {
+		f(ig)
+	}
+
 	err = ig.populate()
 	require.NoError(t, err)
 
@@ -67,6 +78,7 @@ func newTestInstanceGroup(t *testing.T) (*InstanceGroup, VCDInstanceGroup) {
 	reconciler := newVCDInstanceGroup(ig.log, store, ig, ReconcilerConfig{
 		MaxConcurrentCreates: 3,
 		MaxConcurrentDeletes: 5,
+		CreateTimeout:        ig.createTimeout,
 	})
 	reconciler.Start()
 
