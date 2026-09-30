@@ -8,10 +8,14 @@ import (
 	"time"
 )
 
-// Windows guest customization can reboot a VM after SSH first answers, so a
-// Windows VM is only considered reachable once its SSH port has answered on
-// windowsStableChecks consecutive checks: 15 checks 20s apart, restarting on
-// any drop, giving up after 50 checks. Variables so tests can shrink them.
+// Windows guest customization reboots the VM, and SSH can answer (and accept a
+// login) before that reboot has happened. A job handed out then would be killed
+// by the reboot. So a Windows VM is only considered reachable once its SSH port
+// has answered windowsStableChecks consecutive checks: 15 checks 20s apart,
+// restarting on any drop, giving up after 50 checks. See
+// docs/windows-readiness.md for the evidence behind these numbers and why vCD's
+// customization status cannot be used instead. Variables so tests can shrink
+// them.
 var (
 	windowsStableChecks    = 15
 	windowsStableMaxChecks = 50

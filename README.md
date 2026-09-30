@@ -41,7 +41,7 @@ Download the latest release from [GitHub Releases](https://github.com/juanfont/f
 
 ### Windows readiness
 
-Windows guest customization can reboot a VM after SSH first answers. A Windows VM is therefore only reported ready once its SSH port has answered 15 checks in a row, 20 seconds apart (the count restarts on any drop, giving up after 50 checks), and a login with the configured password works. Expect a Windows VM to take about 10 minutes from create to ready, occasionally up to about 17; consider `create_timeout = "30m"` for Windows runners.
+Windows guest customization can reboot a VM after SSH first answers. A Windows VM is therefore only reported ready once its SSH port has answered 15 checks in a row, 20 seconds apart (the count restarts on any drop, giving up after 50 checks), and a login with the configured password works. Expect a Windows VM to take about 10 minutes from create to ready, occasionally up to about 17; consider `create_timeout = "30m"` for Windows runners. [docs/windows-readiness.md](docs/windows-readiness.md) explains why the plugin waits and where the numbers come from.
 
 ## Configuration
 
