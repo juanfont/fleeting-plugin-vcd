@@ -27,6 +27,7 @@ func (g *InstanceGroup) waitForWindowsStability(ctx context.Context, ipAddress s
 	addr := net.JoinHostPort(ipAddress, strconv.Itoa(g.sshPort()))
 	g.log.Info("waiting for Windows VM to be stable", "addr", addr,
 		"checks", windowsStableChecks, "interval", windowsStableInterval)
+	start := time.Now()
 	err := waitForStable(ctx, windowsStableChecks, windowsStableMaxChecks, windowsStableInterval,
 		func(ctx context.Context) bool {
 			conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", addr)
@@ -35,6 +36,11 @@ func (g *InstanceGroup) waitForWindowsStability(ctx context.Context, ipAddress s
 			}
 			conn.Close()
 			return true
+		},
+		func(streak int) {
+			// Usually the guest customization reboot.
+			g.log.Warn("Windows VM SSH port dropped, restarting stability count",
+				"addr", addr, "checks_passed", streak, "since_wait_start", time.Since(start).Round(time.Second))
 		})
 	if err != nil {
 		return fmt.Errorf("windows VM %s: %w", addr, err)
@@ -44,8 +50,9 @@ func (g *InstanceGroup) waitForWindowsStability(ctx context.Context, ipAddress s
 }
 
 // waitForStable calls probe every interval until it succeeds required times in
-// a row. A failure restarts the count. It gives up after maxChecks probes.
-func waitForStable(ctx context.Context, required, maxChecks int, interval time.Duration, probe func(context.Context) bool) error {
+// a row. A failure restarts the count; onDrop (if set) is told how many checks
+// had passed when a success streak ends. It gives up after maxChecks probes.
+func waitForStable(ctx context.Context, required, maxChecks int, interval time.Duration, probe func(context.Context) bool, onDrop func(streak int)) error {
 	consecutive := 0
 	for i := 1; i <= maxChecks; i++ {
 		if probe(ctx) {
@@ -54,6 +61,9 @@ func waitForStable(ctx context.Context, required, maxChecks int, interval time.D
 				return nil
 			}
 		} else {
+			if consecutive > 0 && onDrop != nil {
+				onDrop(consecutive)
+			}
 			consecutive = 0
 		}
 		if err := ctx.Err(); err != nil {

@@ -38,13 +38,15 @@ func TestSleepContext(t *testing.T) {
 func TestWaitForStable_RestartsCountOnFailure(t *testing.T) {
 	results := []bool{true, true, false, true, true, true, true}
 	calls := 0
+	var drops []int
 	err := waitForStable(context.Background(), 3, 10, time.Millisecond, func(context.Context) bool {
 		r := results[calls]
 		calls++
 		return r
-	})
+	}, func(streak int) { drops = append(drops, streak) })
 	require.NoError(t, err)
 	assert.Equal(t, 6, calls, "two successes, a drop, then three in a row")
+	assert.Equal(t, []int{2}, drops, "one drop, reported with the streak it ended")
 }
 
 func TestWaitForStable_GivesUpAfterMaxChecks(t *testing.T) {
@@ -52,7 +54,7 @@ func TestWaitForStable_GivesUpAfterMaxChecks(t *testing.T) {
 	err := waitForStable(context.Background(), 3, 5, time.Millisecond, func(context.Context) bool {
 		calls++
 		return calls%2 == 0 // never three in a row
-	})
+	}, nil)
 	require.ErrorContains(t, err, "not stable")
 	assert.Equal(t, 5, calls)
 }
@@ -60,7 +62,7 @@ func TestWaitForStable_GivesUpAfterMaxChecks(t *testing.T) {
 func TestWaitForStable_HonoursContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	err := waitForStable(ctx, 3, 1000, 10*time.Millisecond, func(context.Context) bool { return false })
+	err := waitForStable(ctx, 3, 1000, 10*time.Millisecond, func(context.Context) bool { return false }, nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
@@ -100,4 +102,16 @@ func setWindowsStability(required, max int, interval time.Duration) func() {
 	r, m, i := windowsStableChecks, windowsStableMaxChecks, windowsStableInterval
 	windowsStableChecks, windowsStableMaxChecks, windowsStableInterval = required, max, interval
 	return func() { windowsStableChecks, windowsStableMaxChecks, windowsStableInterval = r, m, i }
+}
+
+func TestWaitForStable_FailuresBeforeFirstSuccessAreNotDrops(t *testing.T) {
+	results := []bool{false, false, true, true}
+	calls := 0
+	var drops []int
+	require.NoError(t, waitForStable(context.Background(), 2, 10, time.Millisecond, func(context.Context) bool {
+		r := results[calls]
+		calls++
+		return r
+	}, func(streak int) { drops = append(drops, streak) }))
+	assert.Empty(t, drops, "a port that is not up yet has not dropped")
 }
