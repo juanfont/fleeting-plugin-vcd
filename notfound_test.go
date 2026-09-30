@@ -11,7 +11,7 @@ import (
 	"github.com/vmware/go-vcloud-director/v3/govcd"
 )
 
-// Verbatim from esait-pl1-linux-large on 2026-09-24.
+// Verbatim from a production vCD response.
 const vanishedVAppMsg = "error retrieving vApp: API Error: 403: [ 036ac812-64c0-4bc1-b929-14a8e697f33e ] The VMware Cloud Director entity com.vmware.vcloud.entity.vapp:b84b56a9-97ac-4c48-9655-619ba8efae20 does not exist."
 
 func TestIsEntityNotFoundError(t *testing.T) {
