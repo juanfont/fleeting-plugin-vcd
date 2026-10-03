@@ -11,8 +11,8 @@ import (
 	"github.com/vmware/go-vcloud-director/v3/govcd"
 )
 
-// Verbatim from a production vCD response.
-const vanishedVAppMsg = "error retrieving vApp: API Error: 403: [ 036ac812-64c0-4bc1-b929-14a8e697f33e ] The VMware Cloud Director entity com.vmware.vcloud.entity.vapp:b84b56a9-97ac-4c48-9655-619ba8efae20 does not exist."
+// The message vCD returns for a vApp deleted between search and fetch (made-up IDs).
+const vanishedVAppMsg = "error retrieving vApp: API Error: 403: [ 11111111-2222-3333-4444-555555555555 ] The VMware Cloud Director entity com.vmware.vcloud.entity.vapp:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee does not exist."
 
 func TestIsEntityNotFoundError(t *testing.T) {
 	assert.True(t, isEntityNotFoundError(errors.New(vanishedVAppMsg)))

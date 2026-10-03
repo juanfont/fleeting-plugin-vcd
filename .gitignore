@@ -26,3 +26,8 @@ go.work.sum
 
 # Claude Code
 CLAUDE.md
+
+# Local logs, notes and deploy scripts
+*.log
+fleeting.txt
+compile_and_*.sh
