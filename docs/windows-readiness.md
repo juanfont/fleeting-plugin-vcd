@@ -2,13 +2,14 @@
 
 ## The problem
 
-A new Windows VM goes through vCD guest customization: vCD hands VMware Tools the
-settings to apply (the Administrator password from `connector_config`, the SID when
-`ChangeSid` is on, network settings), and applying them **reboots the VM**.
+A new Windows VM goes through vCD guest customization. VMware Tools first applies the
+network settings and the Administrator password from `connector_config`, then runs
+Windows Sysprep, which ends by **rebooting the VM**.
 
-The OpenSSH server in the template starts on every boot, including the boot *before*
-customization has rebooted the VM. So SSH can answer, and even accept a login, while a
-reboot is still coming.
+The OpenSSH server in the template starts on the first boot, before any of this. In
+measurements SSH answered about 35 seconds after boot, the password was set about 85
+seconds after boot, and Sysprep was started a few seconds later. So SSH can answer, and
+accept a login with the configured password, while a reboot is still coming.
 
 If the plugin reported the VM as running at that moment, taskscaler could hand it a job
 and the customization reboot would kill that job mid-run.
@@ -33,45 +34,48 @@ templates.
 
 The whole create, including this wait, is bounded by `create_timeout`.
 
-## Why these numbers
+## What has been measured
 
-The 5-minute window is long enough to cover the gap between SSH first answering and the
-customization reboot in every case observed so far. The observations on a Windows 11
-template (four creates in the integration tests, plus longer probes):
+Nine creates from one Windows 11 template were watched for 25 to 40 minutes each, reading
+the guest's boot records and the customization and Sysprep logs.
 
-| Case | What the port did | Stability wait |
-|---|---|---|
-| Common | Not up for the first ~1.5 minutes (the VM was rebooting for customization before SSH ever answered), then up continuously | ~6.3 minutes |
-| Occasional | Answered, then **dropped** inside the window, then came back | ~11 minutes |
+- **On that template Sysprep fails, so the reboot never happens.** Sysprep refuses to run
+  because the OS volume has BitLocker device encryption on. Every VM booted exactly once.
+  The password had already been set, but the computer name was not changed and vCD's
+  customization status stayed `GC_PENDING`.
+- **Healthy VMs sometimes miss a port check.** With the port checked every 5 seconds, 3 of
+  4 VMs missed one or more checks for 5 to 15 seconds within 25 minutes, with no reboot
+  and no restart of the SSH service. SSH sessions that were already open kept working.
 
-In the occasional case, a VM declared ready on its first successful SSH login would have
-been handed a job just before rebooting. That is the case this wait exists for.
+So on a template where Sysprep fails, the window protects against nothing and costs
+about 5 minutes per VM, and a missed check costs up to 5 more. A Windows create takes
+about 10 minutes from create to ready, occasionally up to about 17, where a create
+without the window took 5 to 8. The README suggests `create_timeout = "30m"` for Windows
+runners.
 
-A Windows create therefore takes about 10 minutes from create to ready, occasionally
-up to about 17. The README suggests `create_timeout = "30m"` for Windows runners.
+The window is kept because a template where Sysprep succeeds is expected to reboot about
+a minute after SSH first answers. That case has not been measured yet.
+
+To see which case a template is in, look at a VM created from it: if it still has the
+template's computer name, read `C:\Windows\System32\Sysprep\Panther\setuperr.log`.
 
 ## Why not a more direct signal
 
-- **vCD's customization status** (`GC_COMPLETE`) is the obvious signal, but on some
-  templates it never leaves `GC_PENDING`, even though the password has been applied and
-  the VM works. Waiting for it would block those VMs forever.
-- **The hostname changing** to the customized computer name is equally unreliable for the
-  same templates.
+- **vCD's customization status** (`GC_COMPLETE`) is the obvious signal, but when Sysprep
+  fails it never leaves `GC_PENDING`, even though the password has been applied and the
+  VM works. Waiting for it would block those VMs forever.
+- **The hostname changing** to the customized computer name is unreliable for the same
+  reason.
 - **A successful login with the configured password** proves the password has been
-  applied, but not that the reboot is over: the password has been seen working as soon as
-  SSH first answers.
+  applied, but not that the reboot is over: the password is set before Sysprep starts.
 
 ## Possible refinement
 
-If customization always reboots **exactly once**, readiness can be decided directly
-instead of by a timer: after login, compare the guest's uptime with the time since vCD
-powered the VM on. If the guest has rebooted since power-on, the customization reboot is
-behind it and the VM can be used after a short confirmation; if not, wait for the drop.
-Both values are durations, so clock differences between the guest and the plugin do not
-matter.
+Report a VM ready as soon as the login works and one of these holds:
 
-That would cut the typical Windows create from ~10 to ~5–7 minutes, but it is only safe
-if there is never a second reboot (for example with `ChangeSid` / sysprep). Before
-changing the rule, measure how many reboots happen and when: the drop log above, plus
-several creates sampled for 30+ minutes after SSH first answers. Until then the
-conservative window stays.
+- vCD reports `GC_COMPLETE`: customization finished, so its reboot is over.
+- The guest shows that Sysprep has failed: no reboot is coming.
+
+That would remove the fixed 5 minutes in both cases. Before changing the rule, measure a
+template where Sysprep succeeds: when the reboot happens, whether there is more than one,
+and when vCD reports `GC_COMPLETE`. Until then the conservative window stays.

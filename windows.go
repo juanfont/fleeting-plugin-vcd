@@ -42,7 +42,7 @@ func (g *InstanceGroup) waitForWindowsStability(ctx context.Context, ipAddress s
 			return true
 		},
 		func(streak int) {
-			// Usually the guest customization reboot.
+			// A reboot, or a healthy VM missing a single check.
 			g.log.Warn("Windows VM SSH port dropped, restarting stability count",
 				"addr", addr, "checks_passed", streak, "since_wait_start", time.Since(start).Round(time.Second))
 		})
