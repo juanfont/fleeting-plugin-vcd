@@ -376,6 +376,14 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		}
 	}
 
+	if g.NestedVirtualization && !vm.VM.NestedHypervisorEnabled {
+		g.log.Info("enabling nested virtualization", "vm", vm.VM.Name,
+			"vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name)
+		if err = g.enableNestedVirtualization(ctx, vm); err != nil {
+			return nil, err
+		}
+	}
+
 	g.log.Debug("refreshing VM", "vm", vm.VM.Name)
 
 	if err = safeVCDCallVoid(ctx, g, "Refresh VM", func() error {
@@ -1287,6 +1295,19 @@ func (g *InstanceGroup) changeVMTpm(ctx context.Context, client *govcd.VCDClient
 	}
 
 	return &task, nil
+}
+
+// enableNestedVirtualization exposes hardware-assisted CPU virtualization to
+// the guest. vCD only accepts it while the VM is powered off.
+func (g *InstanceGroup) enableNestedVirtualization(ctx context.Context, vm *govcd.VM) error {
+	task, err := safeVCDCall(ctx, g, "ToggleHardwareVirtualization", func() (govcd.Task, error) {
+		return vm.ToggleHardwareVirtualization(true)
+	}, preserveVM(vm))
+	if err != nil {
+		return fmt.Errorf("enabling nested virtualization: %w", err)
+	}
+
+	return g.waitTaskCompletion(ctx, &task)
 }
 
 // getPrimaryIPAddress gets the primary IP address of the VM.

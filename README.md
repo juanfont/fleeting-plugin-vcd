@@ -72,6 +72,7 @@ The plugin is configured via the GitLab Runner's `config.toml` file under `[runn
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `disk_size_gb` | Disk size in GB (0 = use template default) | `0` |
+| `nested_virtualization` | Expose hardware-assisted CPU virtualization to the VM, so it can run its own VMs (KVM, Hyper-V, WSL2). `false` leaves the template's setting unchanged | `false` |
 | `debug_server_addr` | Debug HTTP server address (e.g., `127.0.0.1:27060`). Serves a live status page at `/`, the same data as JSON at `/api/status`, and Prometheus metrics at `/metrics` | disabled |
 | `max_concurrent_creates` | Maximum number of VMs being created simultaneously | `3` |
 | `max_concurrent_deletes` | Maximum number of VMs being deleted simultaneously | `5` |

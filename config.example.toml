@@ -83,6 +83,11 @@ memory_mb = 4096
 # Disk size in GB (optional - omit or set to 0 to use template default)
 disk_size_gb = 130
 
+# Expose hardware-assisted CPU virtualization to the VM so it can run its own
+# VMs (KVM, Hyper-V, WSL2). Optional, default false: the template's setting is
+# left unchanged.
+nested_virtualization = false
+
 # Debug HTTP server address (optional - leave empty to disable)
 # Serves a live status page at http://[address]/, the same data as JSON at
 # /api/status, and Prometheus metrics at /metrics

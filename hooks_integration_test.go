@@ -2,6 +2,7 @@ package vcd
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,4 +133,25 @@ func TestInstanceGroup_BeforeDeleteOnLeftovers(t *testing.T) {
 	}
 	assert.Equal(t, 1.0, hookRuns(t, raw, hookBeforeDelete, "ok"), "the leftover's address was looked up and the script ran on it")
 	waitForNonDeletedCount(t, ctx, second, 0)
+}
+
+// TestInstanceGroup_NestedVirtualization verifies nested_virtualization gives
+// the guest a CPU with hardware virtualization.
+func TestInstanceGroup_NestedVirtualization(t *testing.T) {
+	skipIfNoVCDEnv(t)
+
+	raw, ig := newTestInstanceGroup(t)
+	raw.NestedVirtualization = true
+	ctx, cancel := context.WithTimeout(context.Background(), igTestTimeout)
+	defer cancel()
+
+	ig.Increase(1)
+	running := waitForPhase(t, ctx, ig, PhaseRunning, 1)
+
+	out, err := raw.runRemoteScript(ctx, running[0].IPAddress, "grep -cE 'vmx|svm' /proc/cpuinfo || true", nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, "0", strings.TrimSpace(out), "the guest CPU must expose vmx or svm")
+
+	ig.Decrease([]string{running[0].ID})
+	waitForNonDeletedCount(t, ctx, ig, 0)
 }

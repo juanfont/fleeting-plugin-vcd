@@ -63,6 +63,7 @@ type InstanceGroup struct {
 	CoresPerSocket          int    `json:"cores_per_socket"`
 	MemoryMB                int64  `json:"memory_mb"`
 	DiskSizeGB              int    `json:"disk_size_gb"`
+	NestedVirtualization    bool   `json:"nested_virtualization"`
 	DebugServerAddr         string `json:"debug_server_addr"`
 	MaxConcurrentCreates    int    `json:"max_concurrent_creates"`
 	MaxConcurrentDeletes    int    `json:"max_concurrent_deletes"`
