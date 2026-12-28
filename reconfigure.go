@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -47,7 +48,7 @@ func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClie
 			}
 		}
 		lastErr = g.reconfigureVMOnce(ctx, client, vm)
-		if isPermanentError(lastErr) {
+		if isPermanentError(lastErr) && !isHeldByOtherTask(lastErr) {
 			return backoff.Permanent(lastErr)
 		}
 		return lastErr
@@ -69,6 +70,13 @@ func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClie
 	return safeVCDCallVoid(ctx, g, "Refresh VM(reconfigure)", vm.Refresh, preserveVM(vm))
 }
 
+// isHeldByOtherTask reports whether vCD refused a change with the generic error it
+// also gives while another task holds the entity. Other calls treat that error as
+// final; a freshly cloned VM is worth retrying.
+func isHeldByOtherTask(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unable to perform this action")
+}
+
 // reconfigureVMOnce sends one reconfigureVm request and waits for its task.
 func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM) error {
 	// Holds the password: never log it.
@@ -82,6 +90,10 @@ func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCD
 			// The spec's Firmware field needs API 37.1.
 			client.Client.GetSpecificApiVersionOnCondition(">=37.1", "37.1"))
 	})
+	var permanent *backoff.PermanentError
+	if isHeldByOtherTask(err) && errors.As(err, &permanent) {
+		err = permanent.Err // let reconfigureVM retry it
+	}
 	if err != nil {
 		return err
 	}
@@ -91,19 +103,10 @@ func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCD
 // buildReconfigure returns the change that gives vm the group's credentials and
 // size. It leaves the VM's spec untouched.
 func (g *InstanceGroup) buildReconfigure(vm *govcd.VM) (*reconfigureVMParams, error) {
-	if vm.VM.GuestCustomizationSection == nil {
-		return nil, errors.New("guest customization section not found")
-	}
-	if vm.VM.VmSpecSection == nil {
-		return nil, errors.New("VM spec section not found")
+	if err := checkVMSections(vm); err != nil {
+		return nil, err
 	}
 	spec := *vm.VM.VmSpecSection
-	if spec.MemoryResourceMb == nil {
-		return nil, errors.New("memory section not found")
-	}
-	if spec.DiskSection == nil || len(spec.DiskSection.DiskSettings) == 0 {
-		return nil, errDiskSectionNotFound
-	}
 
 	if err := g.setCredentials(vm); err != nil {
 		return nil, err

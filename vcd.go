@@ -59,6 +59,14 @@ const (
 	vcdAPIVersion = "38.1"
 )
 
+// vmReadyPollInterval is how often a cloned VM is checked until it can be
+// changed.
+const vmReadyPollInterval = time.Second
+
+// vmSectionsTimeout bounds the wait for an idle VM to show its settings, so a
+// template without a disk fails clearly. Variable so tests can shrink it.
+var vmSectionsTimeout = 30 * time.Second
+
 type trustedPlatformModuleEdit struct {
 	XMLName    xml.Name `xml:"root:TrustedPlatformModule"`
 	Xmlns      string   `xml:"xmlns:root,attr"`
@@ -1057,76 +1065,70 @@ func (g *InstanceGroup) setCredentials(vm *govcd.VM) error {
 	return nil
 }
 
+// waitForVMCreation waits until the cloned VM can be changed: powered off, no
+// task running on it or its vApp, and its settings readable.
 func (g *InstanceGroup) waitForVMCreation(ctx context.Context, client *govcd.VCDClient, vapp *govcd.VApp) (*govcd.VM, error) {
 	vm := govcd.NewVM(&client.Client)
 	vm.VM.HREF = vapp.VApp.Children.VM[0].HREF
-	if err := safeVCDCallVoid(ctx, g, "Refresh VM(waitCreate)", func() error {
-		return vm.Refresh()
-	}, preserveVM(vm)); err != nil {
-		return nil, err
-	}
 
+	var idleSince time.Time
 	for {
-		status, err := safeVCDCall(ctx, g, "GetStatus(waitCreate)", func() (string, error) {
-			return vm.GetStatus()
-		}, preserveVM(vm))
-		if err != nil {
+		// The vApp first, so the VM is read after any task was seen to be over.
+		if err := safeVCDCallVoid(ctx, g, "Refresh vApp(waitCreate)", vapp.Refresh, preserveVApp(vapp)); err != nil {
 			return nil, err
 		}
-		if status == "POWERED_OFF" {
-			break
-		}
-		if err := sleepContext(ctx, 5*time.Second); err != nil {
+		if err := safeVCDCallVoid(ctx, g, "Refresh VM(waitCreate)", vm.Refresh, preserveVM(vm)); err != nil {
 			return nil, err
 		}
-	}
 
-	for {
-		if err := safeVCDCallVoid(ctx, g, "Refresh vApp(waitCreate)", func() error {
-			return vapp.Refresh()
-		}, preserveVApp(vapp)); err != nil {
-			return nil, err
+		if types.VAppStatuses[vm.VM.Status] == "POWERED_OFF" && !hasRunningTasks(vapp.VApp.Tasks) && !hasRunningTasks(vm.VM.Tasks) {
+			err := checkVMSections(vm)
+			if err == nil {
+				return vm, nil
+			}
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			}
+			if time.Since(idleSince) >= vmSectionsTimeout {
+				return nil, fmt.Errorf("cloned VM is not usable: %w", err)
+			}
 		}
-		if vapp.VApp.Tasks == nil {
-			break
-		}
-		if err := sleepContext(ctx, 5*time.Second); err != nil {
+		if err := sleepContext(ctx, vmReadyPollInterval); err != nil {
 			return nil, err
 		}
 	}
-	// let's give this old chap some time
-	if err := sleepContext(ctx, 15*time.Second); err != nil {
-		return nil, err
-	}
+}
 
-	if vm.VM.VmSpecSection == nil {
-		return nil, fmt.Errorf("VM spec section not found")
+// checkVMSections reports which section needed to configure a VM is missing.
+func checkVMSections(vm *govcd.VM) error {
+	spec := vm.VM.VmSpecSection
+	switch {
+	case vm.VM.GuestCustomizationSection == nil:
+		return errors.New("guest customization section not found")
+	case spec == nil:
+		return errors.New("VM spec section not found")
+	case spec.MemoryResourceMb == nil:
+		return errors.New("memory section not found")
+	case spec.DiskSection == nil || len(spec.DiskSection.DiskSettings) == 0:
+		return errDiskSectionNotFound
 	}
+	return nil
+}
 
-	if err := safeVCDCallVoid(ctx, g, "Refresh VM(waitCreate final)", func() error {
-		return vm.Refresh()
-	}, preserveVM(vm)); err != nil {
-		return nil, err
+// hasRunningTasks ignores finished tasks, which vCD keeps listing for a while.
+func hasRunningTasks(tasks *types.TasksInProgress) bool {
+	if tasks == nil {
+		return false
 	}
-
-	return vm, nil
+	for _, task := range tasks.Task {
+		if task.Status != "success" && task.Status != "error" && task.Status != "aborted" {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *InstanceGroup) waitForTasksCompletion(ctx context.Context, vapp *govcd.VApp, vm *govcd.VM) error {
-	// Helper function to check if there are any running tasks
-	hasRunningTasks := func(tasks *types.TasksInProgress) bool {
-		if tasks == nil || len(tasks.Task) == 0 {
-			return false
-		}
-
-		for _, task := range tasks.Task {
-			if task.Status != "success" && task.Status != "error" && task.Status != "aborted" {
-				return true
-			}
-		}
-		return false
-	}
-
 	// Main loop
 	for hasRunningTasks(vapp.VApp.Tasks) || hasRunningTasks(vm.VM.Tasks) {
 		select {

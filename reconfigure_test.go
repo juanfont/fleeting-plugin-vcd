@@ -29,6 +29,7 @@ type reconfigureFixture struct {
 	vm            *govcd.VM
 	taskStatus    string
 	reject        bool
+	rejectFirst   bool
 	rejectMessage string
 	// failTasks makes the tasks of the first requests end in error.
 	failTasks int
@@ -61,7 +62,7 @@ func newReconfigureFixture(t *testing.T) *reconfigureFixture {
 				http.Error(w, "bad gateway", http.StatusBadGateway)
 				return true
 			}
-			if f.reject {
+			if f.reject || (first && f.rejectFirst) {
 				w.WriteHeader(http.StatusForbidden)
 				fmt.Fprintf(w, `<Error majorErrorCode="403" message="%s"/>`, f.rejectMessage)
 				return true
@@ -212,6 +213,15 @@ func TestReconfigure_PermanentErrorIsNotRetried(t *testing.T) {
 	f.reject, f.rejectMessage = true, "exceed the VDC's storage quota"
 	require.ErrorContains(t, f.run(t), "storage quota")
 	require.Len(t, f.bodies, 1)
+}
+
+// vCD gives this error while another task still holds the VM.
+func TestReconfigure_RetriesWhileVMIsHeld(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.rejectFirst = true
+	f.rejectMessage = "Unable to perform this action. Contact your cloud administrator."
+	require.NoError(t, f.run(t))
+	require.Len(t, f.bodies, 2)
 }
 
 func TestReconfigure_RenewsSession(t *testing.T) {
