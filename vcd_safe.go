@@ -133,7 +133,7 @@ func safeVCDCallVoid(ctx context.Context, g *InstanceGroup, desc string, fn func
 
 // SDK Refresh methods replace the payload before issuing the request. Restore
 // it on failure so retries retain the HREF, including Refresh calls inside
-// higher-level SDK methods such as GetStatus and ChangeMemory.
+// higher-level SDK methods such as GetStatus.
 func preserveVM(vm *govcd.VM) func() {
 	previous := vm.VM
 	return func() { vm.VM = previous }

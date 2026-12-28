@@ -359,12 +359,19 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		"vapp", vapp.VApp.Name,
 	)
 
-	g.log.Info("injecting credentials", "vm", vm.VM.Name)
-
-	err = g.injectCredentials(ctx, vm)
-	if err != nil {
+	g.log.Info("setting credentials, CPU, memory and disk size",
+		"vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
+		"cpu_count", g.CPUCount, "cores_per_socket", g.CoresPerSocket,
+		"memory_mb", g.MemoryMB, "disk_size_gb", g.DiskSizeGB,
+	)
+	reconfigureStart := time.Now()
+	if err = g.reconfigureVM(ctx, client, vm); err != nil {
 		return nil, err
 	}
+	g.log.Info("VM settings applied",
+		"vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
+		"took", time.Since(reconfigureStart).Round(time.Millisecond),
+	)
 
 	if vmRequiresTPM(vm) {
 		tpmTask, err := g.changeVMTpm(ctx, client, vm, true)
@@ -387,50 +394,6 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 	g.log.Debug("refreshing VM", "vm", vm.VM.Name)
 
 	if err = safeVCDCallVoid(ctx, g, "Refresh VM", func() error {
-		return vm.Refresh()
-	}, preserveVM(vm)); err != nil {
-		return nil, err
-	}
-
-	g.log.Info(
-		"changing CPU and core count", "vm", vm.VM.Name,
-		"vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-		"cpu_count", g.CPUCount, "cores_per_socket", g.CoresPerSocket,
-	)
-
-	if err = safeVCDCallVoid(ctx, g, "ChangeCPUAndCoreCount", func() error {
-		return vm.ChangeCPUAndCoreCount(&g.CPUCount, &g.CoresPerSocket)
-	}, preserveVM(vm)); err != nil {
-		return nil, err
-	}
-
-	g.log.Info(
-		"changing memory", "vm", vm.VM.Name, "vapp_href",
-		vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-		"memory_mb", g.MemoryMB,
-	)
-
-	if err = safeVCDCallVoid(ctx, g, "ChangeMemory", func() error {
-		return vm.ChangeMemory(g.MemoryMB)
-	}, preserveVM(vm)); err != nil {
-		return nil, err
-	}
-
-	g.log.Info(
-		"changing disk size", "vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-		"disk_size_gb", g.DiskSizeGB,
-	)
-
-	vm, err = g.changeDiskSize(ctx, vm)
-	if err != nil {
-		return nil, err
-	}
-
-	g.log.Info("disk size changed, refreshing VM",
-		"vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-	)
-
-	if err = safeVCDCallVoid(ctx, g, "Refresh VM after disk", func() error {
 		return vm.Refresh()
 	}, preserveVM(vm)); err != nil {
 		return nil, err
@@ -908,35 +871,6 @@ func (g *InstanceGroup) renameVM(client *govcd.VCDClient, vm *govcd.VM, name str
 	return vm, nil
 }
 
-func (g *InstanceGroup) changeDiskSize(ctx context.Context, vm *govcd.VM) (*govcd.VM, error) {
-	if vm.VM.VmSpecSection.DiskSection == nil || len(vm.VM.VmSpecSection.DiskSection.DiskSettings) == 0 {
-		g.log.Error("disk section not found")
-		return nil, errDiskSectionNotFound
-	}
-
-	if vm.VM.VmSpecSection.DiskSection.DiskSettings[0].SizeMb >= int64(g.DiskSizeGB)*1024 {
-		g.log.Info("current disk size is >= of the desired size. doing nothing.", "size", vm.VM.VmSpecSection.DiskSection.DiskSettings[0].SizeMb)
-		return vm, nil
-	}
-
-	g.log.Debug("changing disk size to", "size", g.DiskSizeGB)
-	vm.VM.VmSpecSection.DiskSection.DiskSettings[0].SizeMb = int64(g.DiskSizeGB) * 1024
-	vm, err := safeVCDCall(ctx, g, "UpdateVmSpecSection(disk)", func() (*govcd.VM, error) {
-		return vm.UpdateVmSpecSection(vm.VM.VmSpecSection, "")
-	}, preserveVM(vm))
-	if err != nil {
-		return nil, err
-	}
-
-	if err = safeVCDCallVoid(ctx, g, "Refresh VM(disk)", func() error {
-		return vm.Refresh()
-	}, preserveVM(vm)); err != nil {
-		return nil, err
-	}
-
-	return vm, nil
-}
-
 func (g *InstanceGroup) getVMFromVAppHREF(vAppHREF string) (*govcd.VM, error) {
 	client, err := g.getVCDClient()
 	if err != nil {
@@ -1066,16 +1000,6 @@ func (g *InstanceGroup) getDefaultComputePolicy(ctx context.Context) (*types.Vdc
 	}
 
 	return computePolicy.VdcComputePolicy, nil
-}
-
-func (g *InstanceGroup) injectCredentials(ctx context.Context, vm *govcd.VM) error {
-	if err := g.setCredentials(vm); err != nil {
-		return err
-	}
-	return safeVCDCallVoid(ctx, g, "SetGuestCustomizationSection", func() error {
-		_, err := vm.SetGuestCustomizationSection(vm.VM.GuestCustomizationSection)
-		return err
-	}, preserveVM(vm))
 }
 
 // setCredentials puts the group's static credentials in the VM's guest

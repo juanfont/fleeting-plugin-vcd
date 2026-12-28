@@ -2,6 +2,7 @@ package vcd
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -151,6 +152,34 @@ func TestInstanceGroup_NestedVirtualization(t *testing.T) {
 	out, err := raw.runRemoteScript(ctx, running[0].IPAddress, "grep -cE 'vmx|svm' /proc/cpuinfo || true", nil)
 	require.NoError(t, err)
 	assert.NotEqual(t, "0", strings.TrimSpace(out), "the guest CPU must expose vmx or svm")
+
+	ig.Decrease([]string{running[0].ID})
+	waitForNonDeletedCount(t, ctx, ig, 0)
+}
+
+// TestInstanceGroup_AppliesVMSize verifies the guest gets the group's CPU,
+// memory and disk size.
+func TestInstanceGroup_AppliesVMSize(t *testing.T) {
+	skipIfNoVCDEnv(t)
+
+	raw, ig := newTestInstanceGroup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), igTestTimeout)
+	defer cancel()
+
+	ig.Increase(1)
+	running := waitForPhase(t, ctx, ig, PhaseRunning, 1)
+
+	out, err := raw.runRemoteScript(ctx, running[0].IPAddress,
+		`nproc; awk '/^MemTotal/ {print int($2/1024)}' /proc/meminfo; lsblk -bdn -o SIZE,TYPE | awk '$2=="disk" {print $1}' | sort -n | tail -1`, nil)
+	require.NoError(t, err)
+	var cpus int
+	var memoryMB, diskBytes int64
+	_, err = fmt.Sscan(out, &cpus, &memoryMB, &diskBytes)
+	require.NoError(t, err, "output: %q", out)
+	assert.Equal(t, raw.CPUCount, cpus)
+	assert.LessOrEqual(t, memoryMB, raw.MemoryMB)
+	assert.GreaterOrEqual(t, memoryMB, raw.MemoryMB*85/100, "the kernel keeps some memory for itself")
+	assert.GreaterOrEqual(t, diskBytes, int64(raw.DiskSizeGB)<<30)
 
 	ig.Decrease([]string{running[0].ID})
 	waitForNonDeletedCount(t, ctx, ig, 0)
