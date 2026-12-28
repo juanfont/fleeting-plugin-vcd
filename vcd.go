@@ -49,8 +49,14 @@ const (
 	refreshBackoffMaxElapsedTime = 20 * time.Minute
 
 	sshReadinessTimeout       = 5 * time.Minute
-	sshReadinessRetryInterval = 5 * time.Second
-	sshHandshakeTimeout       = 10 * time.Second
+	sshReadinessRetryInterval = time.Second
+	// sshDialTimeout is short because a VM that is still booting does not answer
+	// at all: a longer wait for one connection only delays noticing that SSH is up.
+	sshDialTimeout = 2 * time.Second
+	// sshRejectedLoginInterval is longer so that logins tried before guest
+	// customization sets the password do not trigger a ban or account lockout.
+	sshRejectedLoginInterval = 5 * time.Second
+	sshHandshakeTimeout      = 10 * time.Second
 
 	// pollReadTimeout bounds each vCD read made by the reconciler's poll so a
 	// slow or vanished entity cannot hold up dispatch.
@@ -95,9 +101,10 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 
 	ctx, cancel := context.WithTimeout(ctx, sshReadinessTimeout)
 	defer cancel()
-	dialer := net.Dialer{Timeout: sshHandshakeTimeout}
+	dialer := net.Dialer{Timeout: sshDialTimeout}
 	var lastErr error
 	for {
+		next := time.Now().Add(sshReadinessRetryInterval)
 		conn, err := dialer.DialContext(ctx, "tcp", addr)
 		if err == nil {
 			// ssh.NewClientConn takes no context; bound the handshake itself.
@@ -111,11 +118,14 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 			conn.Close()
 			err = hsErr
 			g.log.Debug("SSH handshake failed", "addr", addr, "error", err)
+			if strings.Contains(err.Error(), "unable to authenticate") {
+				next = time.Now().Add(sshRejectedLoginInterval)
+			}
 		} else {
 			g.log.Debug("SSH not reachable yet", "addr", addr, "error", err)
 		}
 		lastErr = err
-		if waitErr := sleepContext(ctx, sshReadinessRetryInterval); waitErr != nil {
+		if waitErr := sleepContext(ctx, time.Until(next)); waitErr != nil {
 			return fmt.Errorf("SSH readiness check for %s: %w (last error: %v)", addr, waitErr, lastErr)
 		}
 	}

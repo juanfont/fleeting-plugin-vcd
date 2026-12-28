@@ -114,3 +114,15 @@ func (s *testSSHServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 		}()
 	}
 }
+
+// forwardTo copies a connection to and from s.
+func forwardTo(c net.Conn, s *testSSHServer) {
+	defer c.Close()
+	up, err := net.Dial("tcp", net.JoinHostPort(s.host, strconv.Itoa(s.port)))
+	if err != nil {
+		return
+	}
+	defer up.Close()
+	go func() { _, _ = io.Copy(up, c) }()
+	_, _ = io.Copy(c, up)
+}
