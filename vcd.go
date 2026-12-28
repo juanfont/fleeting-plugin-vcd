@@ -1069,6 +1069,18 @@ func (g *InstanceGroup) getDefaultComputePolicy(ctx context.Context) (*types.Vdc
 }
 
 func (g *InstanceGroup) injectCredentials(ctx context.Context, vm *govcd.VM) error {
+	if err := g.setCredentials(vm); err != nil {
+		return err
+	}
+	return safeVCDCallVoid(ctx, g, "SetGuestCustomizationSection", func() error {
+		_, err := vm.SetGuestCustomizationSection(vm.VM.GuestCustomizationSection)
+		return err
+	}, preserveVM(vm))
+}
+
+// setCredentials puts the group's static credentials in the VM's guest
+// customization section, without sending it to vCD.
+func (g *InstanceGroup) setCredentials(vm *govcd.VM) error {
 	if !g.settings.UseStaticCredentials {
 		return fmt.Errorf("dynamic credentials are not supported yet")
 	}
@@ -1118,10 +1130,7 @@ func (g *InstanceGroup) injectCredentials(ctx context.Context, vm *govcd.VM) err
 		vm.VM.GuestCustomizationSection.CustomizationScript = script.String()
 
 	}
-	return safeVCDCallVoid(ctx, g, "SetGuestCustomizationSection", func() error {
-		_, err := vm.SetGuestCustomizationSection(vm.VM.GuestCustomizationSection)
-		return err
-	}, preserveVM(vm))
+	return nil
 }
 
 func (g *InstanceGroup) waitForVMCreation(ctx context.Context, client *govcd.VCDClient, vapp *govcd.VApp) (*govcd.VM, error) {
