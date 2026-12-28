@@ -183,16 +183,18 @@ func (ds *DebugServer) handleInstances(w http.ResponseWriter, r *http.Request) {
 }
 
 type apiInstance struct {
-	IntentID  string     `json:"intent_id"`
-	HREF      string     `json:"href,omitempty"`
-	Name      string     `json:"name,omitempty"`
-	Phase     string     `json:"phase"`
-	Source    string     `json:"source"`
-	Leftover  bool       `json:"leftover"`
-	IPAddress string     `json:"ip,omitempty"`
-	Retries   int        `json:"retries"`
-	LastError string     `json:"last_error,omitempty"`
-	Since     *time.Time `json:"phase_since,omitempty"`
+	IntentID  string `json:"intent_id"`
+	HREF      string `json:"href,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Phase     string `json:"phase"`
+	Source    string `json:"source"`
+	Leftover  bool   `json:"leftover"`
+	IPAddress string `json:"ip,omitempty"`
+	Retries   int    `json:"retries"`
+	LastError string `json:"last_error,omitempty"`
+	// DeleteStuck is set when vCD keeps failing to delete the vApp.
+	DeleteStuck bool       `json:"delete_stuck"`
+	Since       *time.Time `json:"phase_since,omitempty"`
 }
 
 func (ds *DebugServer) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +207,7 @@ func (ds *DebugServer) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	for _, v := range ds.instances(false, "") {
 		insts = append(insts, apiInstance{
 			IntentID: v.IntentID, HREF: v.ID, Name: v.Name, Phase: v.Phase.String(), Source: v.Source,
-			Leftover: v.Leftover, IPAddress: v.IPAddress, Retries: v.RetryCount, LastError: v.LastError, Since: v.PhaseSince,
+			Leftover: v.Leftover, IPAddress: v.IPAddress, Retries: v.RetryCount, LastError: v.LastError, Since: v.PhaseSince, DeleteStuck: v.DeleteStuck(),
 		})
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -18,6 +18,13 @@
     {{end}}
   </div>
   {{end}}
+  {{if .StuckDeletes}}
+  <div class="card bad">
+    <h2>Deletes failing in vCD</h2>
+    <div class="big">{{.StuckDeletes}} stuck</div>
+    <div class="muted">still retried; may need a vCD administrator</div>
+  </div>
+  {{end}}
   <div class="card">
     <h2>Operations in flight</h2>
     <div class="big">{{.CreatesInFlight}} create · {{.DeletesInFlight}} delete</div>

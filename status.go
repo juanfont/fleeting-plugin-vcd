@@ -17,6 +17,7 @@ type DebugStatus struct {
 	StartupPolled      bool      `json:"startup_polled"`
 	LeftoversRemaining int       `json:"leftovers_remaining"`
 	LeftoversDeleting  int       `json:"leftovers_deleting"`
+	StuckDeletes       int       `json:"stuck_deletes"`
 	HoldStartedAt      time.Time `json:"hold_started_at,omitempty"`
 	HoldTimeoutSeconds float64   `json:"hold_timeout_seconds"`
 
@@ -64,11 +65,17 @@ func (r *vcdInstanceGroup) publishStatus(started time.Time, pollErr error) {
 		CreatesInFlight:              int(r.limiter.createsInUse.Load()),
 		DeletesInFlight:              int(r.limiter.deletesInUse.Load()),
 	}
+	for _, inst := range r.store.GetAll() {
+		if inst.DeleteStuck() {
+			st.StuckDeletes++
+		}
+	}
+	StuckDeletes.WithLabelValues(r.store.instanceGroupName).Set(float64(st.StuckDeletes))
 	if pollErr != nil {
 		st.LastPollError = pollErr.Error()
 	}
 	if r.startupHold {
-		st.LeftoversRemaining, st.LeftoversDeleting = r.leftoverProgress()
+		st.LeftoversRemaining, st.LeftoversDeleting, _ = r.leftoverProgress()
 		if r.startupPolled {
 			st.HoldStartedAt = r.startedAt
 		}

@@ -405,8 +405,9 @@ func (r *vcdInstanceGroup) dispatchCreates() {
 }
 
 // updateStartupHold ends the startup hold once a successful poll has run and
-// every leftover it found is deleted, or when startup cleanup takes too long
-// (for example a vApp whose delete keeps failing).
+// every leftover it found is deleted or stuck, or when startup cleanup takes too
+// long. vCD can refuse to delete a vApp for weeks, so waiting for a stuck one
+// would only leave the pool empty.
 func (r *vcdInstanceGroup) updateStartupHold(pollOK bool) {
 	if !r.startupHold {
 		return
@@ -429,20 +430,23 @@ func (r *vcdInstanceGroup) updateStartupHold(pollOK bool) {
 		}
 		return
 	}
-	remaining, deleting := r.leftoverProgress()
+	remaining, deleting, stuck := r.leftoverProgress()
 	StartupLeftoversRemaining.WithLabelValues(group).Set(float64(remaining))
 	elapsed := time.Since(r.startedAt)
 	switch {
+	case remaining == 0 && stuck > 0:
+		r.log.Warn("startup cleanup complete except for vApps vCD does not delete, creating instances",
+			"leftovers_stuck", stuck, "took", elapsed.Round(time.Second))
 	case remaining == 0:
 		r.log.Info("startup cleanup complete, creating instances", "took", elapsed.Round(time.Second))
 	case elapsed >= r.config.StartupCleanupTimeout:
 		r.log.Warn("startup cleanup timed out, creating instances anyway",
-			"leftovers_remaining", remaining, "timeout", r.config.StartupCleanupTimeout)
+			"leftovers_remaining", remaining, "leftovers_stuck", stuck, "timeout", r.config.StartupCleanupTimeout)
 	default:
 		if time.Since(r.lastHoldLog) >= holdLogInterval {
 			r.lastHoldLog = time.Now()
 			r.log.Info("startup cleanup in progress, creates held",
-				"leftovers_remaining", remaining, "deleting", deleting,
+				"leftovers_remaining", remaining, "deleting", deleting, "leftovers_stuck", stuck,
 				"elapsed", elapsed.Round(time.Second),
 				"creates_released_in", (r.config.StartupCleanupTimeout - elapsed).Round(time.Second))
 		}
@@ -451,11 +455,15 @@ func (r *vcdInstanceGroup) updateStartupHold(pollOK bool) {
 	r.endStartupHold()
 }
 
-// leftoverProgress returns how many leftovers are not yet deleted and how many
-// of those are being deleted right now.
-func (r *vcdInstanceGroup) leftoverProgress() (remaining, deleting int) {
+// leftoverProgress returns how many leftovers are still expected to go, how many
+// of those are being deleted right now, and how many more are stuck.
+func (r *vcdInstanceGroup) leftoverProgress() (remaining, deleting, stuck int) {
 	for _, inst := range r.store.GetAll() {
 		if !inst.Leftover || inst.Phase == PhaseDeleted {
+			continue
+		}
+		if inst.DeleteStuck() {
+			stuck++
 			continue
 		}
 		remaining++
@@ -463,7 +471,7 @@ func (r *vcdInstanceGroup) leftoverProgress() (remaining, deleting int) {
 			deleting++
 		}
 	}
-	return remaining, deleting
+	return remaining, deleting, stuck
 }
 
 func (r *vcdInstanceGroup) endStartupHold() {
@@ -622,7 +630,10 @@ func (r *vcdInstanceGroup) doDelete(intentID, href string) {
 		r.log.Error("instance deletion failed", "intentID", intentID, "href", href, "error", err)
 
 		// Back to PendingDelete with retry backoff
+		var failures int
 		r.store.UpdateInstance(intentID, func(inst *Instance) {
+			inst.DeleteFailures++
+			failures = inst.DeleteFailures
 			inst.Phase = PhasePendingDelete
 			inst.DeleteStartedAt = nil
 			inst.RetryCount++
@@ -631,6 +642,10 @@ func (r *vcdInstanceGroup) doDelete(intentID, href string) {
 			nextRetry := time.Now().Add(delay)
 			inst.NextRetryAfter = &nextRetry
 		})
+		if failures == stuckDeleteFailures {
+			r.log.Warn("vCD keeps failing to delete this vApp; retrying in the background, but it may need a vCD administrator",
+				"href", href, "failures", failures, "error", err)
+		}
 		return
 	}
 

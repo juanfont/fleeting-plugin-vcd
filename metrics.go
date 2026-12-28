@@ -132,7 +132,12 @@ var (
 
 	StartupLeftoversRemaining = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "fleeting_vcd_startup_leftovers_remaining",
-		Help: "Leftover vApps from the previous run not yet deleted during startup cleanup",
+		Help: "Leftover vApps from the previous run not yet deleted during startup cleanup, without stuck ones",
+	}, []string{instanceGroupLabel})
+
+	StuckDeletes = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "fleeting_vcd_stuck_deletes",
+		Help: "vApps vCD has failed to delete at least 3 times; still retried, but may need a vCD administrator",
 	}, []string{instanceGroupLabel})
 
 	LeftoverVAppsQueuedTotal = promauto.NewCounterVec(prometheus.CounterOpts{

@@ -62,6 +62,8 @@ type Instance struct {
 	RetryCount     int
 	LastError      string
 	NextRetryAfter *time.Time
+	// DeleteFailures counts failed deletes only; RetryCount also counts creates.
+	DeleteFailures int
 
 	// MissedPolls tracks how many consecutive polls this instance was not found in VCD.
 	// Used to avoid marking instances as disappeared due to eventual consistency.
@@ -75,6 +77,16 @@ type Instance struct {
 	// BeforeDeleteDone records that the before_delete hook has run, so a
 	// retried vCD delete does not run it again.
 	BeforeDeleteDone bool
+}
+
+// stuckDeleteFailures is how many deletes must fail before an instance counts as
+// stuck. With the retry delays that takes about a minute.
+const stuckDeleteFailures = 3
+
+// DeleteStuck reports whether vCD keeps failing to delete the instance. The
+// delete is still retried.
+func (i Instance) DeleteStuck() bool {
+	return (i.Phase == PhasePendingDelete || i.Phase == PhaseDeleting) && i.DeleteFailures >= stuckDeleteFailures
 }
 
 // VCDInstanceGroup manages a group of VCD instances with reconciliation.

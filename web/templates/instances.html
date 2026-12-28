@@ -1,7 +1,7 @@
 {{range .}}
 <tr class="{{.Phase.String}}">
   <td>{{if .Name}}{{.Name}}{{else}}<span class="muted" title="intent {{.IntentID}}">(not named yet)</span>{{end}}</td>
-  <td><span class="pill p-{{.Phase.String}}">{{.Phase.String}}</span></td>
+  <td><span class="pill p-{{.Phase.String}}">{{.Phase.String}}</span>{{if .DeleteStuck}} <span class="pill stuck">delete stuck</span>{{end}}</td>
   <td title="{{clock .PhaseSince}}">{{ago .PhaseSince}}</td>
   <td><span class="pill src-{{.Source}}">{{.Source}}</span></td>
   <td>{{if .IPAddress}}<code>{{.IPAddress}}</code>{{else}}-{{end}}</td>
