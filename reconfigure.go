@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/vmware/go-vcloud-director/v3/govcd"
 	"github.com/vmware/go-vcloud-director/v3/types/v56"
 )
@@ -26,27 +28,64 @@ type reconfigureVMParams struct {
 
 // reconfigureVM applies credentials, CPU, memory and disk size to a powered-off
 // VM in a single vCD task. Separate changes cost a task of 14-21s each.
+//
+// A failed request or task is retried: failing here would discard a VM that has
+// already been cloned.
 func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM) error {
-	// Holds the password: never log it.
-	params, err := g.buildReconfigure(vm)
+	var lastErr error
+	attempt := func() error {
+		if lastErr != nil {
+			// The failed attempt may have been applied. Rebuild the request from
+			// what the VM looks like now, so it only has changes still needed.
+			if _, err := singleVCDCall(ctx, g, "Refresh VM(reconfigure retry)", func() (struct{}, error) {
+				return struct{}{}, vm.Refresh()
+			}, preserveVM(vm)); err != nil {
+				if isEntityNotFoundError(err) {
+					return backoff.Permanent(err)
+				}
+				return err
+			}
+		}
+		lastErr = g.reconfigureVMOnce(ctx, client, vm)
+		if isPermanentError(lastErr) {
+			return backoff.Permanent(lastErr)
+		}
+		return lastErr
+	}
+	bo := backoff.NewExponentialBackOff(
+		backoff.WithMaxElapsedTime(safeCallMaxElapsedTime),
+		backoff.WithInitialInterval(safeCallInitialInterval),
+	)
+	err := backoff.RetryNotify(attempt, backoff.WithContext(bo, ctx), func(err error, wait time.Duration) {
+		g.log.Warn("changing VM settings failed, retrying", "vm", vm.VM.Name, "error", err, "wait", wait)
+	})
 	if err != nil {
+		if ctx.Err() != nil && lastErr != nil { // backoff reports only the context error
+			return fmt.Errorf("reconfiguring VM: %w (last error: %w)", err, lastErr)
+		}
 		return fmt.Errorf("reconfiguring VM: %w", err)
 	}
 
-	task, err := safeVCDCall(ctx, g, "ReconfigureVM", func() (govcd.Task, error) {
+	return safeVCDCallVoid(ctx, g, "Refresh VM(reconfigure)", vm.Refresh, preserveVM(vm))
+}
+
+// reconfigureVMOnce sends one reconfigureVm request and waits for its task.
+func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM) error {
+	// Holds the password: never log it.
+	params, err := g.buildReconfigure(vm)
+	if err != nil {
+		return backoff.Permanent(err)
+	}
+	task, err := singleVCDCall(ctx, g, "ReconfigureVM", func() (govcd.Task, error) {
 		return client.Client.ExecuteTaskRequestWithApiVersion(vm.VM.HREF+"/action/reconfigureVm",
 			http.MethodPost, types.MimeVM, "error reconfiguring VM: %s", params,
 			// The spec's Firmware field needs API 37.1.
 			client.Client.GetSpecificApiVersionOnCondition(">=37.1", "37.1"))
 	})
-	if err == nil {
-		err = g.waitTaskCompletion(ctx, &task)
-	}
 	if err != nil {
-		return fmt.Errorf("reconfiguring VM: %w", err)
+		return err
 	}
-
-	return safeVCDCallVoid(ctx, g, "Refresh VM(reconfigure)", vm.Refresh, preserveVM(vm))
+	return g.waitTaskCompletion(ctx, &task)
 }
 
 // buildReconfigure returns the change that gives vm the group's credentials and

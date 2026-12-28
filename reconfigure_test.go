@@ -26,12 +26,18 @@ const reconfigureTestPassword = "reconfigure-secret-1"
 
 type reconfigureFixture struct {
 	*sessionFixture
-	vm         *govcd.VM
-	taskStatus string
-	reject     bool
+	vm            *govcd.VM
+	taskStatus    string
+	reject        bool
+	rejectMessage string
+	// failTasks makes the tasks of the first requests end in error.
+	failTasks int
+	// loseResponse applies the first request but answers it with a 502.
+	loseResponse bool
 
 	mu     sync.Mutex
 	bodies []string
+	diskMB int64
 	puts   int
 }
 
@@ -39,17 +45,25 @@ type reconfigureFixture struct {
 // of 20 and 5 GB, and a group that wants 4 CPUs, 4096 MB and a 40 GB disk.
 func newReconfigureFixture(t *testing.T) *reconfigureFixture {
 	t.Helper()
-	f := &reconfigureFixture{sessionFixture: newSessionFixture(t), taskStatus: "success"}
+	f := &reconfigureFixture{sessionFixture: newSessionFixture(t), taskStatus: "success", diskMB: 20480}
 	f.handle = func(w http.ResponseWriter, r *http.Request) bool {
 		switch {
 		case r.URL.Path == "/api/vm/1/action/reconfigureVm" && r.Method == http.MethodPost:
 			body, _ := io.ReadAll(r.Body)
 			f.mu.Lock()
 			f.bodies = append(f.bodies, string(body))
+			first := len(f.bodies) == 1
+			if first && f.loseResponse {
+				f.diskMB = 40960
+			}
 			f.mu.Unlock()
+			if first && f.loseResponse {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return true
+			}
 			if f.reject {
 				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprint(w, `<Error majorErrorCode="403" message="rejected"/>`)
+				fmt.Fprintf(w, `<Error majorErrorCode="403" message="%s"/>`, f.rejectMessage)
 				return true
 			}
 			w.WriteHeader(http.StatusAccepted)
@@ -60,7 +74,17 @@ func newReconfigureFixture(t *testing.T) *reconfigureFixture {
 			f.mu.Unlock()
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		case r.URL.Path == "/api/task/9":
-			fmt.Fprintf(w, `<Task href="http://%s/api/task/9" status="%s"/>`, r.Host, f.taskStatus)
+			status := f.taskStatus
+			f.mu.Lock()
+			if len(f.bodies) <= f.failTasks {
+				status = "error"
+			}
+			f.mu.Unlock()
+			fmt.Fprintf(w, `<Task href="http://%s/api/task/9" status="%s"/>`, r.Host, status)
+		case r.URL.Path == "/api/vm/1":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			fmt.Fprintf(w, `<Vm name="vm" href="http://%s/api/vm/1" status="8"><GuestCustomizationSection><ComputerName>vm</ComputerName></GuestCustomizationSection><VmSpecSection><OsType>debian12_64Guest</OsType><NumCpus>1</NumCpus><NumCoresPerSocket>1</NumCoresPerSocket><MemoryResourceMb><Configured>1024</Configured></MemoryResourceMb><DiskSection><DiskSettings><DiskId>2000</DiskId><SizeMb>%d</SizeMb></DiskSettings></DiskSection></VmSpecSection></Vm>`, r.Host, f.diskMB)
 		default:
 			return false
 		}
@@ -159,7 +183,43 @@ func TestReconfigure_PasswordAndKey(t *testing.T) {
 func TestReconfigure_TaskError(t *testing.T) {
 	f := newReconfigureFixture(t)
 	f.taskStatus = "error"
-	require.ErrorContains(t, f.run(t), "reconfiguring VM")
+	err := f.run(t)
+	require.ErrorContains(t, err, "reconfiguring VM")
+	require.ErrorContains(t, err, "ended with status error", "the cause is kept when the create runs out of time")
+}
+
+func TestReconfigure_RetriesFailedTask(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.failTasks = 1
+	require.NoError(t, f.run(t))
+	require.Len(t, f.bodies, 2)
+	require.Contains(t, f.bodies[1], "<SizeMb>40960</SizeMb>")
+	require.Contains(t, f.bodies[1], reconfigureTestPassword)
+}
+
+// A lost response must not make the retry ask for a disk change already made.
+func TestReconfigure_RetryAfterLostResponse(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.loseResponse = true
+	require.NoError(t, f.run(t))
+	require.Len(t, f.bodies, 2)
+	require.Contains(t, f.bodies[0], "<DiskSection")
+	require.NotContains(t, f.bodies[1], "<DiskSection")
+}
+
+func TestReconfigure_PermanentErrorIsNotRetried(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.reject, f.rejectMessage = true, "exceed the VDC's storage quota"
+	require.ErrorContains(t, f.run(t), "storage quota")
+	require.Len(t, f.bodies, 1)
+}
+
+func TestReconfigure_RenewsSession(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.validToken.Store("expired")
+	require.NoError(t, f.run(t))
+	require.Len(t, f.bodies, 1)
+	require.Equal(t, int32(2), f.exchanges.Load())
 }
 
 func TestReconfigure_MissingSections(t *testing.T) {
