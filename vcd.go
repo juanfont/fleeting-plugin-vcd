@@ -184,6 +184,7 @@ type createResult struct {
 func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResult, err error) {
 	var vAppName string
 	var completed bool
+	var targets *createTargets
 
 	// Panic recovery + cleanup on failure
 	defer func() {
@@ -192,6 +193,9 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 			err = fmt.Errorf("panic in createInstance: %v", r)
 		}
 
+		if !completed {
+			g.forgetCreateTargets(targets)
+		}
 		if !completed && vAppName != "" {
 			g.log.Warn("createInstance did not complete successfully, cleaning up",
 				"vapp_name", vAppName,
@@ -208,39 +212,8 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		return nil, err
 	}
 
-	org, err := safeVCDCall(ctx, g, "GetOrgByName", func() (*govcd.Org, error) {
-		return client.GetOrgByName(g.Org)
-	})
+	targets, err = g.getCreateTargets(ctx)
 	if err != nil {
-		return nil, err
-	}
-
-	vdc, err := safeVCDCall(ctx, g, "GetVDCByName", func() (*govcd.Vdc, error) {
-		return org.GetVDCByName(g.VirtualDatacenter, true)
-	})
-	if err != nil {
-		g.log.Error("vdc not found", "vdc", g.VirtualDatacenter)
-		return nil, err
-	}
-
-	tmpl, err := g.getVAppTemplate(ctx)
-	if err != nil {
-		g.log.Error("error getting vApp template", "error", err)
-		return nil, err
-	}
-
-	g.log.Info("vApp template found", "vapp_template", tmpl.VAppTemplate.Name)
-
-	network, err := safeVCDCall(ctx, g, "GetOrgVdcNetworkByName", func() (*govcd.OrgVDCNetwork, error) {
-		return vdc.GetOrgVdcNetworkByName(g.Network, true)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	storageProfile, err := g.getStorageProfile(ctx)
-	if err != nil {
-		g.log.Error("error getting storage profile", "error", err)
 		return nil, err
 	}
 
@@ -252,14 +225,14 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 	// has stored its HREF (see createRecorded).
 	g.inflightCreates.Store(vAppName, struct{}{})
 
-	g.log.Info("Creating a new vApp", "vapp", vAppName, "template", tmpl.VAppTemplate.Name)
+	g.log.Info("Creating a new vApp", "vapp", vAppName, "template", targets.template.VAppTemplate.Name)
 	networks := []*types.OrgVDCNetwork{}
-	networks = append(networks, network.OrgVDCNetwork)
+	networks = append(networks, targets.network)
 
 	description := fmt.Sprintf("VM created by the %s GitLab Fleeting runner", g.Name)
 
 	// Step 1: Create empty vApp (fast — returns immediately with HREF)
-	vapp, err := g.createRawVApp(ctx, client, vdc, vAppName, description)
+	vapp, err := g.createRawVApp(ctx, client, targets.vdc, vAppName, description)
 	if err != nil {
 		g.log.Error("error creating empty vApp", "error", err)
 		return nil, err
@@ -308,23 +281,14 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		return nil, err
 	}
 
-	// TODO(juan): If we have configured a compute policy, we should use it instead of the default one.
-	computePolicy, err := g.getDefaultComputePolicy(ctx)
-	if err != nil {
-		g.log.Warn("error getting default compute policy, using default one", "error", err)
-		computePolicy = nil
-	} else {
-		g.log.Info("using compute policy", "compute_policy", computePolicy.Name)
-	}
-
 	addVMTask, err := singleVCDCall(ctx, g, "AddNewVMWithStorageProfile", func() (govcd.Task, error) {
-		g.log.Info("adding VM to vApp", "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name, "netSection", netSection, "storageProfile", storageProfile)
+		g.log.Info("adding VM to vApp", "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name, "netSection", netSection, "storageProfile", targets.storageProfile)
 		return vapp.AddNewVMWithComputePolicy(
 			vAppName,
-			*tmpl,
+			*targets.template,
 			netSection,
-			storageProfile,
-			computePolicy,
+			targets.storageProfile,
+			targets.computePolicy,
 			true,
 		)
 	}, preserveVApp(vapp))
@@ -825,36 +789,6 @@ func (g *InstanceGroup) deleteInstance(href string) (err error) {
 	return nil
 }
 
-func (g *InstanceGroup) getStorageProfile(ctx context.Context) (*types.Reference, error) {
-	client, err := g.getVCDClient()
-	if err != nil {
-		return nil, err
-	}
-
-	org, err := safeVCDCall(ctx, g, "GetOrgByName(storage)", func() (*govcd.Org, error) {
-		return client.GetOrgByName(g.Org)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	vdc, err := safeVCDCall(ctx, g, "GetVDCByName(storage)", func() (*govcd.Vdc, error) {
-		return org.GetVDCByName(g.VirtualDatacenter, false)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	storageProfile, err := safeVCDCall(ctx, g, "FindStorageProfileReference", func() (types.Reference, error) {
-		return vdc.FindStorageProfileReference(g.StorageProfile)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return &storageProfile, nil
-}
-
 func (g *InstanceGroup) renameVM(client *govcd.VCDClient, vm *govcd.VM, name string) (*govcd.VM, error) {
 	vm.VM.GuestCustomizationSection.ComputerName = name
 	if err := safeVCDCallVoid(context.Background(), g, "SetGuestCustomizationSection(rename)", func() error {
@@ -921,47 +855,6 @@ func (g *InstanceGroup) getVMFromVAppHREF(vAppHREF string) (*govcd.VM, error) {
 	return vm, nil
 }
 
-func (g *InstanceGroup) getVAppTemplate(ctx context.Context) (*govcd.VAppTemplate, error) {
-	client, err := g.getVCDClient()
-	if err != nil {
-		return nil, err
-	}
-
-	org, err := safeVCDCall(ctx, g, "GetOrgByName(template)", func() (*govcd.Org, error) {
-		return client.GetOrgByName(g.Org)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	catalog, err := safeVCDCall(ctx, g, "GetCatalogByName", func() (*govcd.Catalog, error) {
-		return org.GetCatalogByName(g.Catalog, true)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	catalogItem, err := safeVCDCall(ctx, g, "GetCatalogItemByName", func() (*govcd.CatalogItem, error) {
-		return catalog.GetCatalogItemByName(g.Template, true)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	tmpl, err := safeVCDCall(ctx, g, "GetVAppTemplate", func() (govcd.VAppTemplate, error) {
-		return catalogItem.GetVAppTemplate()
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if tmpl.VAppTemplate.Status != 8 {
-		return nil, errTemplateNotReady
-	}
-
-	return &tmpl, nil
-}
-
 func (g *InstanceGroup) getVMNetworkConnectionSection() (*types.NetworkConnectionSection, error) {
 	netConn := &types.NetworkConnection{}
 	netSection := &types.NetworkConnectionSection{}
@@ -983,41 +876,6 @@ func (g *InstanceGroup) getVMNetworkConnectionSection() (*types.NetworkConnectio
 	netConn.Network = g.Network
 
 	return netSection, nil
-}
-
-func (g *InstanceGroup) getDefaultComputePolicy(ctx context.Context) (*types.VdcComputePolicy, error) {
-	client, err := g.getVCDClient()
-	if err != nil {
-		return nil, err
-	}
-
-	org, err := safeVCDCall(ctx, g, "GetOrgByName(computePolicy)", func() (*govcd.Org, error) {
-		return client.GetOrgByName(g.Org)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	vdc, err := safeVCDCall(ctx, g, "GetVDCByName(computePolicy)", func() (*govcd.Vdc, error) {
-		return org.GetVDCByName(g.VirtualDatacenter, true)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	defaultComputePolicy := vdc.Vdc.DefaultComputePolicy
-	if defaultComputePolicy == nil {
-		return nil, fmt.Errorf("default compute policy not found")
-	}
-
-	computePolicy, err := safeVCDCall(ctx, g, "GetVdcComputePolicyById(computePolicy)", func() (*govcd.VdcComputePolicy, error) {
-		return org.GetVdcComputePolicyById(defaultComputePolicy.ID)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error getting compute policy: %w", err)
-	}
-
-	return computePolicy.VdcComputePolicy, nil
 }
 
 // setCredentials puts the group's static credentials in the VM's guest
