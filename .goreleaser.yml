@@ -8,7 +8,13 @@ builds:
   - id: linux-amd64
     env:
       - CGO_ENABLED=1
-    main: ./cmd/fleeting-plugin-vcd/main.go
+    main: ./cmd/fleeting-plugin-vcd
+    ldflags:
+      - -s -w
+      - -X github.com/juanfont/fleeting-plugin-vcd.VERSION={{ .Version }}
+      - -X github.com/juanfont/fleeting-plugin-vcd.REVISION={{ .FullCommit }}
+      - -X github.com/juanfont/fleeting-plugin-vcd.REFERENCE={{ .Tag }}
+      - -X github.com/juanfont/fleeting-plugin-vcd.BUILT={{ .CommitDate }}
     goos:
       - linux
     goarch:

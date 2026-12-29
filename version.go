@@ -1,33 +1,45 @@
 package vcd
 
 import (
-	"log"
 	"runtime/debug"
 
 	"gitlab.com/gitlab-org/fleeting/fleeting/plugin"
 )
 
-var (
-	NAME      = "fleeting-plugin-vcd"
-	VERSION   = "dev"
-	REVISION  = "HEAD"
-	REFERENCE = "HEAD"
-	BUILT     = "now"
+const NAME = "fleeting-plugin-vcd"
 
-	Version plugin.VersionInfo
+// Set by the release build through -ldflags; see .goreleaser.yml.
+var (
+	VERSION   string
+	REVISION  string
+	REFERENCE string
+	BUILT     string
 )
 
-func init() {
-	buildInfo, ok := debug.ReadBuildInfo()
-	if !ok {
-		log.Fatal("failed to read build info")
-	}
+// Version identifies this build in --version and in the runner's logs.
+var Version = func() plugin.VersionInfo {
+	info, _ := debug.ReadBuildInfo()
+	return versionInfo(VERSION, REVISION, REFERENCE, BUILT, info)
+}()
 
-	Version = plugin.VersionInfo{
-		Name:      NAME,
-		Version:   buildInfo.Main.Version,
-		Revision:  buildInfo.Main.Sum,
-		Reference: buildInfo.Main.Path,
-		BuiltAt:   buildInfo.Settings[0].Key,
+// versionInfo fills what the release build did not set from Go's build info.
+func versionInfo(version, revision, reference, built string, info *debug.BuildInfo) plugin.VersionInfo {
+	v := plugin.VersionInfo{Name: NAME, Version: version, Revision: revision, Reference: reference, BuiltAt: built}
+	if info != nil {
+		if v.Version == "" {
+			v.Version = info.Main.Version
+		}
+		for _, s := range info.Settings {
+			switch {
+			case s.Key == "vcs.revision" && v.Revision == "":
+				v.Revision = s.Value
+			case s.Key == "vcs.time" && v.BuiltAt == "":
+				v.BuiltAt = s.Value
+			}
+		}
 	}
+	if v.Version == "" {
+		v.Version = "dev"
+	}
+	return v
 }
