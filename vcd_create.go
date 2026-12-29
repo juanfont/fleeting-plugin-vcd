@@ -12,7 +12,7 @@ import (
 	"github.com/vmware/go-vcloud-director/v3/types/v56"
 )
 
-func (g *InstanceGroup) createRawVApp(ctx context.Context, client *govcd.VCDClient, vdc *govcd.Vdc, name, description string) (*govcd.VApp, error) {
+func (g *InstanceGroup) createRawVApp(ctx context.Context, client *govcd.VCDClient, vdc *govcd.Vdc, name, description string, network *types.OrgVDCNetwork) (*govcd.VApp, error) {
 	// The SDK's CreateRawVApp combines POST and polling. Split them so a failed
 	// read can never cause another POST and task polls can renew authentication.
 	vapp, createErr := singleVCDCall(ctx, g, "CreateRawVApp", func() (*govcd.VApp, error) {
@@ -25,6 +25,18 @@ func (g *InstanceGroup) createRawVApp(ctx context.Context, client *govcd.VCDClie
 			Ovf: types.XMLNamespaceOVF, Xsi: types.XMLNamespaceXSI,
 			Xmlns: types.XMLNamespaceVCloud, Name: name, Description: description,
 			Deploy: false, PowerOn: false,
+		}
+		if network != nil {
+			params.InstantiationParams = &types.InstantiationParams{NetworkConfigSection: &types.NetworkConfigSection{
+				Info: "Configuration parameters for logical networks",
+				NetworkConfig: []types.VAppNetworkConfiguration{{
+					NetworkName: network.Name,
+					Configuration: &types.NetworkConfiguration{
+						ParentNetwork: &types.Reference{HREF: network.HREF},
+						FenceMode:     types.FenceModeBridged,
+					},
+				}},
+			}}
 		}
 		vapp := govcd.NewVApp(&client.Client)
 		_, err = client.Client.ExecuteRequest(endpoint.String(),

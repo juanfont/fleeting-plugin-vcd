@@ -23,6 +23,7 @@ import (
 
 var (
 	errTemplateNotReady           = errors.New("template not ready (status != 8)")
+	errSizeNotApplied             = errors.New("vCD did not give the VM the requested size")
 	errUnexpectedNumberOfVMs      = errors.New("unexpected number of VMs in template")
 	errDiskSectionNotFound        = errors.New("disk section not found")
 	errCouldNotExecuteTaskRequest = errors.New("could not execute task request")
@@ -226,13 +227,10 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 	g.inflightCreates.Store(vAppName, struct{}{})
 
 	g.log.Info("Creating a new vApp", "vapp", vAppName, "template", targets.template.VAppTemplate.Name)
-	networks := []*types.OrgVDCNetwork{}
-	networks = append(networks, targets.network)
-
 	description := fmt.Sprintf("VM created by the %s GitLab Fleeting runner", g.Name)
 
-	// Step 1: Create empty vApp (fast — returns immediately with HREF)
-	vapp, err := g.createRawVApp(ctx, client, targets.vdc, vAppName, description)
+	// Step 1: Create empty vApp with its network (fast — returns immediately with HREF)
+	vapp, err := g.createRawVApp(ctx, client, targets.vdc, vAppName, description, targets.network)
 	if err != nil {
 		g.log.Error("error creating empty vApp", "error", err)
 		return nil, err
@@ -258,40 +256,14 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		return nil, err
 	}
 
-	// Step 3: Add org network to vApp (fast — required before adding VM with network)
-	networkTask, err := singleVCDCall(ctx, g, "AddRAWNetworkConfig", func() (govcd.Task, error) {
-		g.log.Info("adding network config to vApp", "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name, "networks", networks)
-		return vapp.AddRAWNetworkConfig(networks)
-	}, preserveVApp(vapp))
-	if err == nil {
-		err = g.waitTaskCompletion(ctx, &networkTask)
-	}
-	if err != nil {
-		g.log.Error("error adding network config to vApp",
-			"error", err,
-			"vapp_href", vapp.VApp.HREF,
-			"vapp", vapp.VApp.Name,
-		)
-		return nil, err
-	}
-
-	// Step 4: Add VM from template (SLOW — this is the expensive operation)
+	// Step 3: Add VM from template (SLOW — this is the expensive operation)
 	netSection, err := g.getVMNetworkConnectionSection()
 	if err != nil {
 		return nil, err
 	}
 
-	addVMTask, err := singleVCDCall(ctx, g, "AddNewVMWithStorageProfile", func() (govcd.Task, error) {
-		g.log.Info("adding VM to vApp", "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name, "netSection", netSection, "storageProfile", targets.storageProfile)
-		return vapp.AddNewVMWithComputePolicy(
-			vAppName,
-			*targets.template,
-			netSection,
-			targets.storageProfile,
-			targets.computePolicy,
-			true,
-		)
-	}, preserveVApp(vapp))
+	g.log.Info("adding VM to vApp", "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name, "netSection", netSection, "storageProfile", targets.storageProfile)
+	addVMTask, err := g.cloneVM(ctx, client, vapp, targets, vAppName, netSection)
 	if err != nil {
 		g.log.Error("error adding VM to vApp", "error", err,
 			"vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name)
@@ -299,11 +271,11 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 	}
 
 	if err = g.waitTaskCompletion(ctx, &addVMTask); err != nil {
-		g.log.Error("error waiting for AddNewVMWithStorageProfile", "error", err)
+		g.log.Error("error waiting for the VM clone", "error", err)
 		return nil, err
 	}
 
-	// Step 5: Refresh vApp to get Children.VM[0]
+	// Step 4: Refresh vApp to get Children.VM[0]
 	if err = safeVCDCallVoid(ctx, g, "Refresh vApp after AddVM", func() error {
 		return vapp.Refresh()
 	}, preserveVApp(vapp)); err != nil {
@@ -317,7 +289,7 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		if vapp.VApp.Children != nil {
 			vmCount = len(vapp.VApp.Children.VM)
 		}
-		g.log.Error("vapp has unexpected number of VMs after AddNewVMWithStorageProfile",
+		g.log.Error("vapp has unexpected number of VMs after the clone",
 			"vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
 			"expected", 1, "got", vmCount)
 		return nil, errUnexpectedNumberOfVMs
@@ -341,19 +313,9 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 		"vapp", vapp.VApp.Name,
 	)
 
-	g.log.Info("setting credentials, CPU, memory and disk size",
-		"vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-		"cpu_count", g.CPUCount, "cores_per_socket", g.CoresPerSocket,
-		"memory_mb", g.MemoryMB, "disk_size_gb", g.DiskSizeGB,
-	)
-	reconfigureStart := time.Now()
-	if err = g.reconfigureVM(ctx, client, vm); err != nil {
+	if err = g.configureVM(ctx, client, vm, targets); err != nil {
 		return nil, err
 	}
-	g.log.Info("VM settings applied",
-		"vm", vm.VM.Name, "vapp_href", vapp.VApp.HREF, "vapp", vapp.VApp.Name,
-		"took", time.Since(reconfigureStart).Round(time.Millisecond),
-	)
 
 	if vmRequiresTPM(vm) {
 		tpmTask, err := g.changeVMTpm(ctx, client, vm, true)

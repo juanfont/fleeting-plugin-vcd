@@ -63,9 +63,10 @@ The plugin is configured via the GitLab Runner's `config.toml` file under `[runn
 | `catalog` | VCD Catalog containing the VM template |
 | `template` | Template name within the catalog |
 | `storage_profile` | Storage profile for VM disks |
-| `cpu_count` | Number of vCPUs |
-| `cores_per_socket` | CPU cores per socket |
-| `memory_mb` | Memory in MB |
+| `sizing_policy` | Name of a vCD VM sizing policy that sets CPU and memory. Replaces the next three options |
+| `cpu_count` | Number of vCPUs. Required without `sizing_policy` |
+| `cores_per_socket` | CPU cores per socket. Required without `sizing_policy` |
+| `memory_mb` | Memory in MB. Required without `sizing_policy` |
 
 ### Optional Configuration
 
@@ -132,6 +133,8 @@ password = "your-password"
 Every create and delete (including restart cleanup) takes a slot from `max_concurrent_operations` for its whole run; one slot is kept for creates. When vCD answers "the maximum number of simultaneous operations for organization" has been reached, the plugin pauses all new work for the group with an exponential backoff (15s, doubling to 5m, with jitter), replays the rejected call once the pause ends, and resets the backoff after the next operation completes. Throttling never trips the create circuit breaker.
 
 ### Restarts
+
+Set the VM size either with `cpu_count`, `cores_per_socket` and `memory_mb`, or with `sizing_policy`, the name of a VM sizing policy assigned to your virtual datacenter. Setting both is an error. A VM that does not end up with the requested size is discarded instead of being offered for jobs.
 
 The plugin remembers the template, network, storage profile and compute policy it looks up in vCD for 30 minutes, so later VMs start sooner. After you replace a template under the same name, new VMs can use the old one for up to that long if it still exists in vCD; restart the runner to use the new one at once. A failed create also clears what was remembered.
 

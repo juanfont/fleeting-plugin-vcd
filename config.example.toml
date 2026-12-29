@@ -73,11 +73,15 @@ template = "Debian_12"
 # Storage profile to use for VM disks
 storage_profile = "vcd-storage-profile"
 
-# CPU configuration
+# Name of a vCD VM sizing policy, if your virtual datacenter has them. It sets CPU
+# and memory, so remove cpu_count, cores_per_socket and memory_mb when you use it.
+# sizing_policy = "small"
+
+# CPU configuration (required without sizing_policy)
 cpu_count = 2
 cores_per_socket = 2
 
-# Memory in MB
+# Memory in MB (required without sizing_policy)
 memory_mb = 4096
 
 # Disk size in GB (optional - omit or set to 0 to use template default)

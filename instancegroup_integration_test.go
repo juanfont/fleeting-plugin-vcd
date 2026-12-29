@@ -65,6 +65,10 @@ func newTestInstanceGroupWith(t *testing.T, adjust ...func(*InstanceGroup)) (*In
 	for _, f := range adjust {
 		f(ig)
 	}
+	if policy := os.Getenv("VCD_SIZING_POLICY"); policy != "" {
+		ig.SizingPolicy = policy
+		ig.CPUCount, ig.CoresPerSocket, ig.MemoryMB = 0, 0, 0
+	}
 
 	err = ig.populate()
 	require.NoError(t, err)

@@ -60,6 +60,7 @@ type InstanceGroup struct {
 	Catalog                 string `json:"catalog"`
 	Template                string `json:"template"`
 	StorageProfile          string `json:"storage_profile"`
+	SizingPolicy            string `json:"sizing_policy"`
 	CPUCount                int    `json:"cpu_count"`
 	CoresPerSocket          int    `json:"cores_per_socket"`
 	MemoryMB                int64  `json:"memory_mb"`

@@ -36,7 +36,7 @@ func TestCreateRawVApp_AdoptsAfterAmbiguousResponse(t *testing.T) {
 			vdc.Vdc.HREF = f.server.URL + "/api/vdc/1"
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			vapp, err := f.g.createRawVApp(ctx, f.g.vcdClient, vdc, "runner-test", "runner")
+			vapp, err := f.g.createRawVApp(ctx, f.g.vcdClient, vdc, "runner-test", "runner", nil)
 			require.NoError(t, err)
 			require.Equal(t, "runner-test", vapp.VApp.Name)
 			require.Equal(t, int32(1), posts.Load())
@@ -65,7 +65,7 @@ func TestCreateRawVApp_Task401DoesNotRepeatPOST(t *testing.T) {
 	vdc.Vdc.HREF = f.server.URL + "/api/vdc/1"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	vapp, err := f.g.createRawVApp(ctx, f.g.vcdClient, vdc, "runner-test", "runner")
+	vapp, err := f.g.createRawVApp(ctx, f.g.vcdClient, vdc, "runner-test", "runner", nil)
 	require.NoError(t, err)
 	require.NotNil(t, vapp)
 	require.Equal(t, int32(1), posts.Load())

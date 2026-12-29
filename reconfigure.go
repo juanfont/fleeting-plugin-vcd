@@ -32,7 +32,7 @@ type reconfigureVMParams struct {
 //
 // A failed request or task is retried: failing here would discard a VM that has
 // already been cloned.
-func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM) error {
+func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM, size vmSize) error {
 	var lastErr error
 	attempt := func() error {
 		if lastErr != nil {
@@ -47,7 +47,7 @@ func (g *InstanceGroup) reconfigureVM(ctx context.Context, client *govcd.VCDClie
 				return err
 			}
 		}
-		lastErr = g.reconfigureVMOnce(ctx, client, vm)
+		lastErr = g.reconfigureVMOnce(ctx, client, vm, size)
 		if isPermanentError(lastErr) && !isHeldByOtherTask(lastErr) {
 			return backoff.Permanent(lastErr)
 		}
@@ -78,9 +78,9 @@ func isHeldByOtherTask(err error) bool {
 }
 
 // reconfigureVMOnce sends one reconfigureVm request and waits for its task.
-func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM) error {
+func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCDClient, vm *govcd.VM, size vmSize) error {
 	// Holds the password: never log it.
-	params, err := g.buildReconfigure(vm)
+	params, err := g.buildReconfigure(vm, size)
 	if err != nil {
 		return backoff.Permanent(err)
 	}
@@ -100,9 +100,9 @@ func (g *InstanceGroup) reconfigureVMOnce(ctx context.Context, client *govcd.VCD
 	return g.waitTaskCompletion(ctx, &task)
 }
 
-// buildReconfigure returns the change that gives vm the group's credentials and
-// size. It leaves the VM's spec untouched.
-func (g *InstanceGroup) buildReconfigure(vm *govcd.VM) (*reconfigureVMParams, error) {
+// buildReconfigure returns the change that gives vm the group's credentials,
+// disk size and the given CPU and memory. It leaves the VM's spec untouched.
+func (g *InstanceGroup) buildReconfigure(vm *govcd.VM, size vmSize) (*reconfigureVMParams, error) {
 	if err := checkVMSections(vm); err != nil {
 		return nil, err
 	}
@@ -116,10 +116,12 @@ func (g *InstanceGroup) buildReconfigure(vm *govcd.VM) (*reconfigureVMParams, er
 	customization.Ovf = types.XMLNamespaceOVF
 
 	spec.Modified = boolPointer(true)
-	spec.NumCpus = &g.CPUCount
-	spec.NumCoresPerSocket = &g.CoresPerSocket
+	spec.NumCpus = &size.cpus
+	if size.coresPerSocket != 0 {
+		spec.NumCoresPerSocket = &size.coresPerSocket
+	}
 	memory := *spec.MemoryResourceMb
-	memory.Configured = g.MemoryMB
+	memory.Configured = size.memoryMB
 	spec.MemoryResourceMb = &memory
 
 	disks := append([]*types.DiskSettings(nil), spec.DiskSection.DiskSettings...)
@@ -141,4 +143,25 @@ func (g *InstanceGroup) buildReconfigure(vm *govcd.VM) (*reconfigureVMParams, er
 		GuestCustomizationSection: &customization,
 		VmSpecSection:             &spec,
 	}, nil
+}
+
+// wrongSize lists which of CPU, memory and disk vm does not have as requested.
+// The disk may be larger than the group's.
+func (g *InstanceGroup) wrongSize(vm *govcd.VM, size vmSize) []string {
+	if err := checkVMSections(vm); err != nil {
+		return []string{err.Error()}
+	}
+	spec := vm.VM.VmSpecSection
+	var wrong []string
+	if spec.NumCpus == nil || *spec.NumCpus != size.cpus ||
+		(size.coresPerSocket != 0 && (spec.NumCoresPerSocket == nil || *spec.NumCoresPerSocket != size.coresPerSocket)) {
+		wrong = append(wrong, "CPU")
+	}
+	if spec.MemoryResourceMb.Configured != size.memoryMB {
+		wrong = append(wrong, "memory")
+	}
+	if spec.DiskSection.DiskSettings[0].SizeMb < int64(g.DiskSizeGB)*1024 {
+		wrong = append(wrong, "disk")
+	}
+	return wrong
 }

@@ -158,7 +158,7 @@ func TestInstanceGroup_NestedVirtualization(t *testing.T) {
 }
 
 // TestInstanceGroup_AppliesVMSize verifies the guest gets the group's CPU,
-// memory and disk size.
+// memory and disk size. Set VCD_SIZING_POLICY to test a sizing policy.
 func TestInstanceGroup_AppliesVMSize(t *testing.T) {
 	skipIfNoVCDEnv(t)
 
@@ -176,9 +176,12 @@ func TestInstanceGroup_AppliesVMSize(t *testing.T) {
 	var memoryMB, diskBytes int64
 	_, err = fmt.Sscan(out, &cpus, &memoryMB, &diskBytes)
 	require.NoError(t, err, "output: %q", out)
-	assert.Equal(t, raw.CPUCount, cpus)
-	assert.LessOrEqual(t, memoryMB, raw.MemoryMB)
-	assert.GreaterOrEqual(t, memoryMB, raw.MemoryMB*85/100, "the kernel keeps some memory for itself")
+	targets, err := raw.getCreateTargets(ctx)
+	require.NoError(t, err)
+	want := targets.size
+	assert.Equal(t, want.cpus, cpus)
+	assert.LessOrEqual(t, memoryMB, want.memoryMB)
+	assert.GreaterOrEqual(t, memoryMB, want.memoryMB*85/100, "the kernel keeps some memory for itself")
 	assert.GreaterOrEqual(t, diskBytes, int64(raw.DiskSizeGB)<<30)
 
 	ig.Decrease([]string{running[0].ID})

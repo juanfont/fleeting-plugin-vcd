@@ -2,6 +2,9 @@ package vcd
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +25,8 @@ type createTargets struct {
 	storageProfile *types.Reference
 	// computePolicy is nil when vCD should use its default.
 	computePolicy *types.VdcComputePolicy
+	size          vmSize
+	templateVM    *templateVM
 }
 
 type lookupCache struct {
@@ -40,17 +45,13 @@ func (g *InstanceGroup) getCreateTargets(ctx context.Context) (*createTargets, e
 	}
 	targets := g.lookups.targets
 	if targets == nil || time.Since(g.lookups.fetchedAt) > lookupCacheTTL {
-		var complete bool
 		var err error
-		targets, complete, err = g.lookUpCreateTargets(ctx)
+		targets, err = g.lookUpCreateTargets(ctx)
 		if err != nil {
 			return nil, err
 		}
-		g.lookups.targets = nil
-		if complete {
-			g.lookups.targets = targets
-			g.lookups.fetchedAt = time.Now()
-		}
+		g.lookups.targets = targets
+		g.lookups.fetchedAt = time.Now()
 	}
 	own := *targets
 	vdc := *targets.vdc
@@ -68,30 +69,29 @@ func (g *InstanceGroup) forgetCreateTargets(used *createTargets) {
 	}
 }
 
-// lookUpCreateTargets reads the targets from vCD. complete is false when the
-// compute policy could not be read, so the result should not be reused.
-func (g *InstanceGroup) lookUpCreateTargets(ctx context.Context) (targets *createTargets, complete bool, err error) {
+// lookUpCreateTargets reads the targets from vCD.
+func (g *InstanceGroup) lookUpCreateTargets(ctx context.Context) (*createTargets, error) {
 	client, err := g.getVCDClient()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	org, err := safeVCDCall(ctx, g, "GetOrgByName", func() (*govcd.Org, error) {
 		return client.GetOrgByName(g.Org)
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	vdc, err := safeVCDCall(ctx, g, "GetVDCByName", func() (*govcd.Vdc, error) {
 		return org.GetVDCByName(g.VirtualDatacenter, true)
 	})
 	if err != nil {
 		g.log.Error("vdc not found", "vdc", g.VirtualDatacenter)
-		return nil, false, err
+		return nil, err
 	}
 	template, err := g.getVAppTemplate(ctx, org)
 	if err != nil {
 		g.log.Error("error getting vApp template", "error", err)
-		return nil, false, err
+		return nil, err
 	}
 	g.log.Info("vApp template found", "vapp_template", template.VAppTemplate.Name)
 
@@ -100,32 +100,82 @@ func (g *InstanceGroup) lookUpCreateTargets(ctx context.Context) (targets *creat
 		return vdc.GetOrgVdcNetworkByName(g.Network, false)
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	storageProfile, err := safeVCDCall(ctx, g, "FindStorageProfileReference", func() (types.Reference, error) {
 		return vdc.FindStorageProfileReference(g.StorageProfile)
 	})
 	if err != nil {
 		g.log.Error("error getting storage profile", "error", err)
-		return nil, false, err
+		return nil, err
 	}
 
-	targets = &createTargets{vdc: vdc, template: template, network: network.OrgVDCNetwork, storageProfile: &storageProfile}
-	// TODO(juan): If we have configured a compute policy, we should use it instead of the default one.
-	policy := vdc.Vdc.DefaultComputePolicy
-	if policy == nil {
-		g.log.Warn("the VDC has no default compute policy, letting vCD choose")
-		return targets, true, nil
+	targets := &createTargets{vdc: vdc, template: template, network: network.OrgVDCNetwork, storageProfile: &storageProfile}
+	targets.templateVM, err = g.readTemplateVM(ctx, client, template)
+	if err != nil {
+		return nil, err
 	}
-	computePolicy, err := safeVCDCall(ctx, g, "GetVdcComputePolicyById(computePolicy)", func() (*govcd.VdcComputePolicy, error) {
-		return org.GetVdcComputePolicyById(policy.ID)
+	targets.computePolicy, targets.size, err = g.getComputePolicy(ctx, client, vdc)
+	if err != nil {
+		g.log.Error("error getting compute policy", "error", err)
+		return nil, err
+	}
+	return targets, nil
+}
+
+// vmSize is the CPU and memory a new VM must have. Zero cores means any.
+type vmSize struct {
+	cpus, coresPerSocket int
+	memoryMB             int64
+}
+
+// getComputePolicy returns the policy to clone with and the size VMs get: the
+// configured sizing policy, or the VDC's default policy and the configured size.
+func (g *InstanceGroup) getComputePolicy(ctx context.Context, client *govcd.VCDClient, vdc *govcd.Vdc) (*types.VdcComputePolicy, vmSize, error) {
+	if g.SizingPolicy != "" {
+		return g.getSizingPolicy(ctx, client, vdc)
+	}
+	size := vmSize{cpus: g.CPUCount, coresPerSocket: g.CoresPerSocket, memoryMB: g.MemoryMB}
+	ref := vdc.Vdc.DefaultComputePolicy
+	if ref == nil {
+		g.log.Warn("the VDC has no default compute policy, letting vCD choose")
+		return nil, size, nil
+	}
+	return &types.VdcComputePolicy{ID: ref.ID, Name: ref.Name}, size, nil
+}
+
+func (g *InstanceGroup) getSizingPolicy(ctx context.Context, client *govcd.VCDClient, vdc *govcd.Vdc) (*types.VdcComputePolicy, vmSize, error) {
+	policies, err := safeVCDCall(ctx, g, "GetAssignedComputePolicies", func() ([]*govcd.VdcComputePolicyV2, error) {
+		return client.GetAllAssignedVdcComputePoliciesV2(vdc.Vdc.ID, nil)
 	})
 	if err != nil {
-		g.log.Warn("error getting default compute policy, letting vCD choose", "error", err)
-		return targets, false, nil
+		return nil, vmSize{}, fmt.Errorf("listing sizing policies: %w", err)
 	}
-	targets.computePolicy = computePolicy.VdcComputePolicy
-	return targets, true, nil
+	var usable []string
+	for _, p := range policies {
+		policy := &p.VdcComputePolicyV2.VdcComputePolicy
+		hasSize := policy.CPUCount != nil && policy.Memory != nil
+		if policy.Name != g.SizingPolicy {
+			if policy.IsSizingOnly && hasSize {
+				usable = append(usable, policy.Name)
+			}
+			continue
+		}
+		if !policy.IsSizingOnly {
+			return nil, vmSize{}, fmt.Errorf("policy %q is not a sizing policy", policy.Name)
+		}
+		if !hasSize {
+			return nil, vmSize{}, fmt.Errorf("sizing policy %q does not set CPU and memory", policy.Name)
+		}
+		size := vmSize{cpus: *policy.CPUCount, memoryMB: int64(*policy.Memory)}
+		if policy.CoresPerSocket != nil {
+			size.coresPerSocket = *policy.CoresPerSocket
+		}
+		return policy, size, nil
+	}
+	sort.Strings(usable)
+	return nil, vmSize{}, fmt.Errorf("sizing policy %q is not assigned to the virtual datacenter (available: %s)",
+		g.SizingPolicy, strings.Join(usable, ", "))
 }
 
 func (g *InstanceGroup) getVAppTemplate(ctx context.Context, org *govcd.Org) (*govcd.VAppTemplate, error) {

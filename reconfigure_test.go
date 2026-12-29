@@ -117,7 +117,7 @@ func (f *reconfigureFixture) run(t *testing.T) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return f.g.reconfigureVM(ctx, f.g.vcdClient, f.vm)
+	return f.g.reconfigureVM(ctx, f.g.vcdClient, f.vm, vmSize{f.g.CPUCount, f.g.CoresPerSocket, f.g.MemoryMB})
 }
 
 // body returns the only reconfigure request sent.
@@ -170,11 +170,16 @@ func TestReconfigure_DiskLargeEnough(t *testing.T) {
 	require.NotContains(t, f.body(t), "<DiskSection")
 }
 
-func TestReconfigure_PasswordAndKey(t *testing.T) {
-	f := newReconfigureFixture(t)
+func testRSAKey(t *testing.T) []byte {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	f.g.settings.Key = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+}
+
+func TestReconfigure_PasswordAndKey(t *testing.T) {
+	f := newReconfigureFixture(t)
+	f.g.settings.Key = testRSAKey(t)
 	require.NoError(t, f.run(t))
 	body := f.body(t)
 	require.Contains(t, body, "<AdminPassword>"+reconfigureTestPassword+"</AdminPassword>")

@@ -18,7 +18,6 @@ type lookupFixture struct {
 	templateReads atomic.Int32
 	lookups       atomic.Int32 // every request except the create itself
 	templateHREF  atomic.Value
-	failPolicy    atomic.Bool
 	failTemplate  atomic.Bool
 }
 
@@ -48,21 +47,15 @@ func newLookupFixture(t *testing.T) *lookupFixture {
 			if f.failTemplate.Load() {
 				status = 0
 			}
-			fmt.Fprintf(w, `<VAppTemplate name="template" status="%d" href="%s%s"/>`, status, base, r.URL.Path)
+			fmt.Fprintf(w, `<VAppTemplate name="template" status="%d" href="%s%s"><Children><Vm name="tvm" href="%s/api/templateVM/1"/></Children></VAppTemplate>`, status, base, r.URL.Path, base)
+		case r.URL.Path == "/api/templateVM/1":
+			fmt.Fprint(w, templateVMXML)
 		case r.URL.Path == "/api/network/1":
 			fmt.Fprintf(w, `<OrgVdcNetwork name="network" href="%s/api/network/1"/>`, base)
 		case r.URL.Path == "/api/vdc/1":
-			fmt.Fprintf(w, `<Vdc name="vdc" href="%s/api/vdc/1"><AvailableNetworks><Network name="network" href="%s/api/network/1"/></AvailableNetworks>`+
+			fmt.Fprintf(w, `<Vdc id="urn:vcloud:vdc:1" name="vdc" href="%s/api/vdc/1"><AvailableNetworks><Network name="network" href="%s/api/network/1"/></AvailableNetworks>`+
 				`<VdcStorageProfiles><VdcStorageProfile name="fast" href="%s/api/storage/1"/></VdcStorageProfiles>`+
 				`<DefaultComputePolicy id="urn:vcloud:vdcComputePolicy:1" name="default"/></Vdc>`, base, base, base)
-		case strings.Contains(r.URL.Path, "/vdcComputePolicies/"):
-			if f.failPolicy.Load() {
-				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"message":"Unable to perform this action"}`)
-				return true
-			}
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"id":"urn:vcloud:vdcComputePolicy:1","name":"default"}`)
 		default:
 			return false
 		}
@@ -155,9 +148,5 @@ func TestLookups_FailuresAreNotKept(t *testing.T) {
 	require.ErrorIs(t, err, errTemplateNotReady)
 
 	f.failTemplate.Store(false)
-	f.failPolicy.Store(true)
-	require.Nil(t, f.get(t).computePolicy, "vCD's default policy is used when it cannot be read")
-
-	f.failPolicy.Store(false)
-	require.NotNil(t, f.get(t).computePolicy, "a failed policy read must be tried again")
+	require.Equal(t, "default", f.get(t).computePolicy.Name)
 }

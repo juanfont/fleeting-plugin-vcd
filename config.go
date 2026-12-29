@@ -75,16 +75,24 @@ func (g *InstanceGroup) validate() error {
 		errs = append(errs, fmt.Errorf("missing required plugin config: storage_profile"))
 	}
 
-	if g.CPUCount == 0 {
-		errs = append(errs, fmt.Errorf("missing required plugin config: cpu_count"))
-	}
+	// A sizing policy sets CPU and memory, so a size next to it would be ignored
+	// or contradict it.
+	if g.SizingPolicy != "" {
+		if g.CPUCount != 0 || g.CoresPerSocket != 0 || g.MemoryMB != 0 {
+			errs = append(errs, fmt.Errorf("sizing_policy cannot be combined with cpu_count, cores_per_socket or memory_mb: the policy sets them"))
+		}
+	} else {
+		if g.CPUCount == 0 {
+			errs = append(errs, fmt.Errorf("missing required plugin config: cpu_count"))
+		}
 
-	if g.CoresPerSocket == 0 {
-		errs = append(errs, fmt.Errorf("missing required plugin config: cores_per_socket"))
-	}
+		if g.CoresPerSocket == 0 {
+			errs = append(errs, fmt.Errorf("missing required plugin config: cores_per_socket"))
+		}
 
-	if g.MemoryMB == 0 {
-		errs = append(errs, fmt.Errorf("missing required plugin config: memory_mb"))
+		if g.MemoryMB == 0 {
+			errs = append(errs, fmt.Errorf("missing required plugin config: memory_mb"))
+		}
 	}
 
 	// Disk size is optional
