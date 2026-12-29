@@ -32,6 +32,12 @@ On Windows only, after the VM is powered on and before the SSH login check
 Linux VMs skip this wait: no reboot after SSH first answers has been observed on Linux
 templates.
 
+The login in step 3 is retried until `create_timeout` ends the create. It used to give up
+after 5 minutes, which was too short for a template where Sysprep succeeds, see below.
+A refused login is repeated after 4 minutes, or as soon as SSH has gone away and come
+back. Trying more often locked the Administrator account on a hardened template, which
+allows 5 wrong logins in 15 minutes.
+
 The whole create, including this wait, is bounded by `create_timeout`.
 
 ## What has been measured
@@ -51,10 +57,16 @@ So on a template where Sysprep fails, the window protects against nothing and co
 about 5 minutes per VM, and a missed check costs up to 5 more. A Windows create takes
 about 10 minutes from create to ready, occasionally up to about 17, where a create
 without the window took 5 to 8. The README suggests `create_timeout = "30m"` for Windows
-runners.
+runners, and `"40m"` for templates like the next one.
 
-The window is kept because a template where Sysprep succeeds is expected to reboot about
-a minute after SSH first answers. That case has not been measured yet.
+A template where Sysprep succeeds does reboot. On a Windows Server 2022 template (2 CPUs,
+8 GB, three creates) SSH answered soon after boot and stayed up, so the window passed
+about 6 minutes after power-on. The password was still refused then. In the two
+creates that lasted long enough to see it, the VM went away for the reboot 9 and 13
+minutes after power-on, and the one that was allowed to wait accepted the login after 19
+minutes. There the window ends long before the reboot, and it is
+the refused login that keeps the VM from being offered too early. That only works if the
+configured password differs from the one already in the template.
 
 To see which case a template is in, look at a VM created from it: if it still has the
 template's computer name, read `C:\Windows\System32\Sysprep\Panther\setuperr.log`.

@@ -49,7 +49,6 @@ const (
 	refreshBackoffMaxInterval    = 1 * time.Minute
 	refreshBackoffMaxElapsedTime = 20 * time.Minute
 
-	sshReadinessTimeout       = 5 * time.Minute
 	sshReadinessRetryInterval = time.Second
 	// sshDialTimeout is short because a VM that is still booting does not answer
 	// at all: a longer wait for one connection only delays noticing that SSH is up.
@@ -57,7 +56,11 @@ const (
 	// sshRejectedLoginInterval is longer so that logins tried before guest
 	// customization sets the password do not trigger a ban or account lockout.
 	sshRejectedLoginInterval = 5 * time.Second
-	sshHandshakeTimeout      = 10 * time.Second
+	// windowsRejectedLoginInterval keeps below the lockout policy of hardened
+	// Windows templates, 5 wrong logins in 15 minutes, while customization has not
+	// set the password yet.
+	windowsRejectedLoginInterval = 4 * time.Minute
+	sshHandshakeTimeout          = 10 * time.Second
 
 	// pollReadTimeout bounds each vCD read made by the reconciler's poll so a
 	// slow or vanished entity cannot hold up dispatch.
@@ -65,6 +68,9 @@ const (
 
 	vcdAPIVersion = "38.1"
 )
+
+// sshReadinessTimeout is a variable so tests can shrink it.
+var sshReadinessTimeout = 5 * time.Minute
 
 // vmReadyPollInterval is how often a cloned VM is checked until it can be
 // changed.
@@ -100,8 +106,13 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 
 	g.log.Info("waiting for SSH readiness", "addr", addr, "username", username)
 
-	ctx, cancel := context.WithTimeout(ctx, sshReadinessTimeout)
-	defer cancel()
+	if !g.isWindows() {
+		// Windows customization can refuse the password for many minutes and then
+		// reboot the VM: only create_timeout, already in ctx, bounds that.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, sshReadinessTimeout)
+		defer cancel()
+	}
 	dialer := net.Dialer{Timeout: sshDialTimeout}
 	var lastErr error
 	for {
@@ -121,6 +132,10 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 			g.log.Debug("SSH handshake failed", "addr", addr, "error", err)
 			if strings.Contains(err.Error(), "unable to authenticate") {
 				next = time.Now().Add(sshRejectedLoginInterval)
+				if g.isWindows() {
+					g.log.Info("Windows VM does not accept the password yet", "addr", addr)
+					waitWhileListening(ctx, addr, windowsRejectedLoginInterval)
+				}
 			}
 		} else {
 			g.log.Debug("SSH not reachable yet", "addr", addr, "error", err)
@@ -129,6 +144,21 @@ func (g *InstanceGroup) waitForSSHReadiness(ctx context.Context, ipAddress strin
 		if waitErr := sleepContext(ctx, time.Until(next)); waitErr != nil {
 			return fmt.Errorf("SSH readiness check for %s: %w (last error: %v)", addr, waitErr, lastErr)
 		}
+	}
+}
+
+// waitWhileListening waits for d, or until addr stops accepting connections.
+func waitWhileListening(ctx context.Context, addr string, d time.Duration) {
+	dialer := net.Dialer{Timeout: sshDialTimeout}
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		if sleepContext(ctx, sshReadinessRetryInterval) != nil {
+			return
+		}
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return
+		}
+		conn.Close()
 	}
 }
 
