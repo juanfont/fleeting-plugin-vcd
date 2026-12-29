@@ -98,6 +98,13 @@ nested_virtualization = false
 # Use "127.0.0.1:27060" for localhost only (recommended), or "0.0.0.0:27060" for all interfaces
 debug_server_addr = "127.0.0.1:27060"
 
+# --- Job usage (optional, off by default) ---
+# Record what each job really used of its VM, to find jobs on oversized runners.
+# One JSON line per job is added to this file on the runner host:
+# job_usage_file = "/var/log/gitlab-runner/job-usage.jsonl"
+# Add the GitLab project to the fleeting_vcd_job_usage_* metrics:
+# job_usage_project_metrics = true
+
 # --- vCD operation limits (optional, defaults shown) ---
 # Creates and deletes in flight together, including restart cleanup. One slot is
 # kept for creates. Keep the sum across runners sharing a vCD organization below

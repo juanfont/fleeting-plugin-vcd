@@ -422,13 +422,15 @@ func (g *InstanceGroup) createInstance(ctx context.Context) (result *createResul
 
 	// Mark creation as complete - this prevents the cleanup defer from running
 	completed = true
-	return &createResult{
+	result = &createResult{
 		VAppHREF:  vapp.VApp.HREF,
 		VAppName:  vapp.VApp.Name,
 		VMName:    vm.VM.Name,
 		IPAddress: ipAddress,
 		OSType:    osType,
-	}, nil
+	}
+	g.startJobUsage(result, targets.size)
+	return result, nil
 }
 
 // getInstancesInInstanceGroup lists the group's vApps. Every vCD read is bounded
@@ -613,6 +615,7 @@ func (g *InstanceGroup) cleanUpInstanceByName(name string) error {
 
 func (g *InstanceGroup) deleteInstance(href string) (err error) {
 	g.log.Info("deleting instance", "href", href)
+	g.stopJobUsage(href)
 
 	client, err := g.getVCDClient()
 	if err != nil {

@@ -146,6 +146,14 @@ func (g *InstanceGroup) populate() error {
 		return err
 	}
 
+	if g.JobUsageFile != "" {
+		f, err := openJobUsageFile(g.JobUsageFile)
+		if err != nil {
+			return fmt.Errorf("job_usage_file: %w", err)
+		}
+		f.Close()
+	}
+
 	parsedURL, err := url.Parse(g.StrURL)
 	if err != nil {
 		return fmt.Errorf("invalid url: %s", err)

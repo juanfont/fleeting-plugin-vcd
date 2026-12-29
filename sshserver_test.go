@@ -27,6 +27,7 @@ type testSSHServer struct {
 	output   string
 	exitCode uint32
 	delay    time.Duration
+	refuse   string        // "session" or "exec": accept the login, then refuse this
 	holdOpen time.Duration // keep the channel open after exit-status, like a background process holding stdout
 }
 
@@ -81,7 +82,10 @@ func (s *testSSHServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 	}
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
-		if nc.ChannelType() != "session" {
+		s.mu.Lock()
+		refuse := s.refuse
+		s.mu.Unlock()
+		if nc.ChannelType() != "session" || refuse == "session" {
 			nc.Reject(ssh.UnknownChannelType, "")
 			continue
 		}
@@ -92,7 +96,7 @@ func (s *testSSHServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 		go func() {
 			defer ch.Close()
 			for req := range chReqs {
-				if req.Type != "exec" {
+				if req.Type != "exec" || refuse == "exec" {
 					req.Reply(false, nil)
 					continue
 				}

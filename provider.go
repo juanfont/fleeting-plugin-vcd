@@ -44,6 +44,7 @@ type InstanceGroup struct {
 	// HREF the reconciler has not stored yet (vApp name -> struct{}).
 	inflightCreates sync.Map
 	lookups         lookupCache
+	usage           usageCollectors
 	// vmAddress looks up a VM's name, IP and power state by vApp HREF. Nil
 	// means lookupVMAddress; tests replace it.
 	vmAddress func(href string) (vmName, ip string, poweredOn bool, err error)
@@ -81,6 +82,8 @@ type InstanceGroup struct {
 	BeforeDeleteTimeout     string `json:"before_delete_timeout"`
 	beforeDeleteTimeout     time.Duration
 	SessionRefreshInterval  string `json:"session_refresh_interval"`
+	JobUsageFile            string `json:"job_usage_file"`
+	JobUsageProjectMetrics  bool   `json:"job_usage_project_metrics"`
 
 	parsedURL *url.URL
 
@@ -108,6 +111,10 @@ func (g *InstanceGroup) Init(ctx context.Context, logger hclog.Logger, settings 
 
 	if !g.settings.UseStaticCredentials {
 		return provider.ProviderInfo{}, fmt.Errorf("dynamic credentials are not supported yet")
+	}
+
+	if g.JobUsageProjectMetrics && g.DebugServerAddr == "" {
+		g.log.Warn("job_usage_project_metrics has no effect without debug_server_addr, which serves the metrics")
 	}
 
 	// Create store
@@ -285,5 +292,6 @@ func (g *InstanceGroup) Shutdown(ctx context.Context) error {
 		}
 	}
 
+	defer g.stopAllJobUsage()
 	return g.ig.Shutdown(ctx)
 }

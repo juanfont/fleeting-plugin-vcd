@@ -70,30 +70,11 @@ func (g *InstanceGroup) runHook(ctx context.Context, hook, script string, timeou
 // platform shell after a preamble that sets env. It returns the last
 // hookOutputLimit bytes of combined output. A non-zero exit is an error.
 func (g *InstanceGroup) runRemoteScript(ctx context.Context, ip, script string, env map[string]string) (string, error) {
-	config, err := g.sshClientConfig()
+	client, _, closeClient, err := g.dialSSH(ctx, ip)
 	if err != nil {
 		return "", err
 	}
-	if config == nil {
-		return "", errNoSSHCredentials
-	}
-	addr := net.JoinHostPort(ip, strconv.Itoa(g.sshPort()))
-	conn, err := (&net.Dialer{Timeout: sshHandshakeTimeout}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return "", err
-	}
-	// Closing the connection is the only way to interrupt a running session.
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(sshHandshakeTimeout))
-	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
-	if err != nil {
-		conn.Close()
-		return "", ctxOr(ctx, err)
-	}
-	_ = conn.SetDeadline(time.Time{})
-	client := ssh.NewClient(sc, chans, reqs)
-	defer client.Close()
+	defer closeClient()
 
 	command, stdin, err := g.scriptInvocation(script, env)
 	if err != nil {
@@ -102,6 +83,39 @@ func (g *InstanceGroup) runRemoteScript(ctx context.Context, ip, script string, 
 	out := &tailBuffer{limit: hookOutputLimit}
 	err = runSessionScript(client, command, stdin, out)
 	return out.String(), ctxOr(ctx, err)
+}
+
+// dialSSH logs in to the VM at ip. The connection, also returned for setting
+// deadlines, is closed when ctx ends or by calling closeClient.
+func (g *InstanceGroup) dialSSH(ctx context.Context, ip string) (client *ssh.Client, conn net.Conn, closeClient func(), err error) {
+	config, err := g.sshClientConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if config == nil {
+		return nil, nil, nil, errNoSSHCredentials
+	}
+	addr := net.JoinHostPort(ip, strconv.Itoa(g.sshPort()))
+	conn, err = (&net.Dialer{Timeout: sshHandshakeTimeout}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// Closing the connection is the only way to interrupt a running session.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	handshakeTimeout := sshHandshakeTimeout
+	if g.isWindows() {
+		handshakeTimeout = time.Minute // just customized, it can be very busy
+	}
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if err != nil {
+		stop()
+		conn.Close()
+		return nil, nil, nil, ctxOr(ctx, err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	client = ssh.NewClient(sc, chans, reqs)
+	return client, conn, func() { stop(); client.Close() }, nil
 }
 
 // exitOutputGrace is how long output is still collected after the script has

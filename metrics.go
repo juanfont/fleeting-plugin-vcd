@@ -155,4 +155,52 @@ var (
 		Help:    "Time taken by lifecycle hook scripts",
 		Buckets: []float64{0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600},
 	}, []string{instanceGroupLabel, "hook"})
+
+	// Job usage. The project label is empty unless job_usage_project_metrics is set.
+	JobUsageJobsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_jobs_total",
+		Help: "CI jobs whose resource usage was measured",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageDurationTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_duration_seconds_total",
+		Help: "Time CI jobs ran",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageCPUAllocatedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_cpu_allocated_seconds_total",
+		Help: "CPU time CI jobs had available: the VM's CPUs times the job's duration",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageCPUUsedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_cpu_used_seconds_total",
+		Help: "CPU time used on the VM while CI jobs ran",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageMemoryAllocatedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_memory_allocated_byte_seconds_total",
+		Help: "Memory CI jobs had available times their duration",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageMemoryUsedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fleeting_vcd_job_usage_memory_used_byte_seconds_total",
+		Help: "Memory used on the VM while CI jobs ran times their duration",
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageCPUP95Ratio = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "fleeting_vcd_job_usage_cpu_p95_ratio",
+		Help:    "Share of the VM's CPUs a CI job stayed below for 95% of its time",
+		Buckets: jobUsageRatioBuckets,
+	}, []string{instanceGroupLabel, projectLabel})
+
+	JobUsageMemoryPeakRatio = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "fleeting_vcd_job_usage_memory_peak_ratio",
+		Help:    "Highest share of the VM's memory in use while a CI job ran",
+		Buckets: jobUsageRatioBuckets,
+	}, []string{instanceGroupLabel, projectLabel})
 )
+
+const projectLabel = "project"
+
+// Few buckets: every project has its own histogram.
+var jobUsageRatioBuckets = []float64{0.1, 0.25, 0.5, 0.75, 0.9}

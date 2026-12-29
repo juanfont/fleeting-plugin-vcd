@@ -41,7 +41,7 @@ Download the latest release from [GitHub Releases](https://github.com/juanfont/f
 
 ### Windows readiness
 
-Windows guest customization can reboot a VM after SSH first answers. A Windows VM is therefore only reported ready once its SSH port has answered 15 checks in a row, 20 seconds apart (the count restarts on any drop, giving up after 50 checks), and a login with the configured password works. Expect a Windows VM to take about 10 minutes from create to ready, occasionally up to about 17; consider `create_timeout = "30m"` for Windows runners. [docs/windows-readiness.md](docs/windows-readiness.md) explains why the plugin waits and where the numbers come from.
+Windows guest customization can reboot a VM after SSH first answers. A Windows VM is therefore only reported ready once its SSH port has answered 15 checks in a row, 20 seconds apart (the count restarts on any drop, giving up after 50 checks), and a login with the configured password works. Expect a Windows VM to take about 10 minutes from create to ready, occasionally up to about 17; consider `create_timeout = "30m"` for Windows runners. Some templates refuse the password for longer and then reboot, which was measured at 19 minutes from power-on: the plugin keeps trying until `create_timeout`, so use `"40m"` for those. [docs/windows-readiness.md](docs/windows-readiness.md) explains why the plugin waits and where the numbers come from.
 
 ## Configuration
 
@@ -84,6 +84,8 @@ The plugin is configured via the GitLab Runner's `config.toml` file under `[runn
 | `before_ready_timeout` | Longest `before_ready_script` may run (Go duration) | `"5m"` |
 | `before_delete_script` | Script run on each VM over SSH (`sh -s` on Linux, PowerShell on Windows) before it is deleted, including VMs left from a previous run. Best effort: a failure is logged and the VM is deleted anyway. At shutdown, scripts for all VMs run in parallel before the deletes | disabled |
 | `before_delete_timeout` | Longest `before_delete_script` may run, including looking up the VM's address (Go duration) | `"2m"` |
+| `job_usage_file` | File on the runner host that gets one JSON line per CI job with the CPU, memory and disk it really used (Docker Autoscaler executor) | disabled |
+| `job_usage_project_metrics` | Break the `fleeting_vcd_job_usage_*` metrics down by GitLab project. Anyone who can read the metrics then sees project names | `false` |
 | `session_refresh_interval` | Renew the shared VCD session before API work after this interval; positive Go duration below 24h | `"20h"` |
 
 ### Example Configuration
@@ -139,6 +141,19 @@ Set the VM size either with `cpu_count`, `cores_per_socket` and `memory_mb`, or 
 The plugin remembers the template, network, storage profile and compute policy it looks up in vCD for 30 minutes, so later VMs start sooner. After you replace a template under the same name, new VMs can use the old one for up to that long if it still exists in vCD; restart the runner to use the new one at once. A failed create also clears what was remembered.
 
 On startup the plugin lists the group's vApps. Any it did not create in this run are leftovers from a previous run: they are deleted first, and no new VM is created until they are gone (or `startup_cleanup_timeout` passes). This frees storage and operation slots before the pool is rebuilt. Progress is logged every minute (`startup cleanup in progress ... leftovers_remaining=...`) and exposed as `fleeting_vcd_startup_hold` and `fleeting_vcd_startup_leftovers_remaining`. A vApp that vCD has failed to delete 3 times no longer holds new VMs: it is still retried in the background and counted in `fleeting_vcd_stuck_deletes`, which is worth an alert because it may need a vCD administrator.
+
+### Job usage
+
+Set `job_usage_file`, `job_usage_project_metrics` or both to find jobs that run on VMs larger than they need. While a VM runs, the plugin keeps one extra SSH session open to it and reads CPU, memory and disk use (on Windows, of the system drive) every 2 seconds, together with the labels GitLab Runner puts on job containers. Nothing is installed on the VM, the lifecycle hooks stay free, and the numbers are kept by the plugin, so they survive the VM. Collecting never fails a create, a job or a delete; a VM that does not answer delays its own create by at most 10 seconds (2 minutes on Windows).
+
+- Each line of the file has the job, project and pipeline IDs, the job URL, the VM size, average, 95th percentile and highest CPU use, average and peak memory, and peak disk use. The file is not rotated by the plugin; `logrotate` can move it at any time.
+- The metrics hold the CPU and memory jobs had available and used, plus histograms of peak memory and 95th percentile CPU as a share of the VM. Import [`grafana-job-usage.json`](grafana-job-usage.json) for a table of projects.
+- The numbers are for the whole VM, so they include the operating system and Docker, and need `capacity_per_instance = 1`. A job that shares its VM with another one, even briefly, is not measured.
+- On Windows, CPU use can read too high for jobs that start soon after the VM is ready: Windows may still be installing updates or running security scans. Use a template with its updates finished to avoid this.
+- On Windows, a PowerShell process of about 100 MB stays running on the VM for this. Hyper-V isolated containers are not measured correctly, because their CPU time is not visible to the VM; process isolation, the default on Windows Server, is.
+- A job with root on its VM can fake readings, also in the name of another project, so treat the numbers as a guide, not as proof. Impossible values are dropped, and at most 2000 projects (20 per VM) get their own label; the rest are counted as `other`.
+- To collect job usage the plugin logs in once, before the VM gets jobs, and never reconnects, so this does not send the password to a VM that has run a job. `before_delete_script`, if you use it, still logs in after jobs have run. If that connection drops, the rest of that VM's jobs is not measured.
+- Jobs with fewer than 5 readings, or cut short by a lost connection, are marked `low_data` and left out of the histograms. A job running when the plugin restarts is recorded only up to then.
 
 ### Lifecycle hooks
 
