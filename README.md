@@ -133,6 +133,8 @@ Every create and delete (including restart cleanup) takes a slot from `max_concu
 
 ### Restarts
 
+The plugin remembers the template, network, storage profile and compute policy it looks up in vCD for 30 minutes, so later VMs start sooner. After you replace a template under the same name, new VMs can use the old one for up to that long if it still exists in vCD; restart the runner to use the new one at once. A failed create also clears what was remembered.
+
 On startup the plugin lists the group's vApps. Any it did not create in this run are leftovers from a previous run: they are deleted first, and no new VM is created until they are gone (or `startup_cleanup_timeout` passes). This frees storage and operation slots before the pool is rebuilt. Progress is logged every minute (`startup cleanup in progress ... leftovers_remaining=...`) and exposed as `fleeting_vcd_startup_hold` and `fleeting_vcd_startup_leftovers_remaining`. A vApp that vCD has failed to delete 3 times no longer holds new VMs: it is still retried in the background and counted in `fleeting_vcd_stuck_deletes`, which is worth an alert because it may need a vCD administrator.
 
 ### Lifecycle hooks

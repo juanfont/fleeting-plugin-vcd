@@ -11,7 +11,7 @@ import (
 
 // lookupCacheTTL bounds how long creates may use a template that has been
 // replaced in the catalog, or other settings changed in vCD.
-const lookupCacheTTL = 5 * time.Minute
+const lookupCacheTTL = 30 * time.Minute
 
 // createTargets holds what every create needs from vCD before it can start.
 // Creates share it, so only vdc, which the SDK refreshes in place, is a copy.
